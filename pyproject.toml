@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "batch-video-builder"
+version = "1.0.0"
+description = "Batch video processing with Replicate AI models"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.6.0",
+    "replicate>=0.25.0",
+    "Pillow>=10.0.0",
+    "pillow-heif>=0.15.0",
+    "requests>=2.31.0",
+]
+
+[project.scripts]
+batch-video-builder = "app.__main__:main"
+
+[project.optional-dependencies]
+dev = [
+    "pyinstaller>=6.0.0",
+]
+
+[tool.setuptools]
+packages = ["app", "app.core", "app.ui"]
+

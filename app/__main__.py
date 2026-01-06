@@ -2,7 +2,7 @@
 
 import sys
 from PySide6.QtWidgets import QApplication
-from .ui import MainWindow
+from .ui.app_main_window import AppMainWindow
 
 
 def main():
@@ -14,7 +14,7 @@ def main():
     app.setOrganizationName("BatchVideoBuilder")
     
     # Create and show main window
-    window = MainWindow()
+    window = AppMainWindow()
     window.show()
     
     # Run event loop

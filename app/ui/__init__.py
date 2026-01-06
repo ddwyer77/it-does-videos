@@ -1,6 +1,6 @@
 """UI components for the batch video builder."""
 
-from .main_window import MainWindow
+from .app_main_window import AppMainWindow
 
-__all__ = ['MainWindow']
+__all__ = ['AppMainWindow']
 

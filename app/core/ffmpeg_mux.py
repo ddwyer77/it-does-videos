@@ -99,6 +99,10 @@ def get_duration(media_path: Path, ffprobe_path: Optional[Path] = None) -> Optio
         return None
 
 
+# Alias for compatibility
+get_media_duration = get_duration
+
+
 def mux_audio_to_video(
     video_path: Path,
     audio_path: Path,

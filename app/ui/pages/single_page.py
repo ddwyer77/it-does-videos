@@ -453,6 +453,9 @@ class SinglePage(QWidget):
         self._save_settings()
         self._disable_controls()
         
+        # Set audio on controller (in case it wasn't set before)
+        self.controller.set_audio(self.current_audio)
+        
         loop_audio = self.audio_behavior_combo.currentData() == AudioLengthBehavior.LOOP_AUDIO
         trim_video = self.audio_behavior_combo.currentData() == AudioLengthBehavior.TRIM_VIDEO
         loop_video_for_long_audio = self.loop_video_checkbox.isChecked()

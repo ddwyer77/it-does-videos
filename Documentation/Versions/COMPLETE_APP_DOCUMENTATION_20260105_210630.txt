@@ -1,0 +1,2390 @@
+===============================================================================
+BATCH VIDEO BUILDER - COMPLETE APPLICATION DOCUMENTATION
+===============================================================================
+Generated: January 5, 2026 at 21:06:30
+GitHub Repository: https://github.com/ddwyer77/it-does-videos
+Platform: macOS Desktop Application
+Tech Stack: Python + PySide6 (Qt)
+Version: 1.0.0 (Initial Release)
+===============================================================================
+
+TABLE OF CONTENTS
+=================
+1. PROJECT OVERVIEW
+2. ARCHITECTURE & DESIGN PRINCIPLES
+3. COMPLETE FILE STRUCTURE
+4. CORE DATA MODELS
+5. PROCESSING PIPELINE & WORKFLOW
+6. REPLICATE API INTEGRATION
+7. FFMPEG INTEGRATION
+8. USER INTERFACE STRUCTURE
+9. CONCURRENCY & THREADING
+10. ERROR HANDLING & RETRY LOGIC
+11. COST ESTIMATION
+12. PROJECT SAVE/LOAD FUNCTIONALITY
+13. RECENT FEATURES & CHANGES
+14. DEPENDENCIES & SETUP
+15. CONFIGURATION & SECURITY
+16. KNOWN LIMITATIONS & FUTURE EXTENSIBILITY
+17. TROUBLESHOOTING
+18. CODE EXAMPLES & KEY IMPLEMENTATIONS
+
+
+===============================================================================
+1. PROJECT OVERVIEW
+===============================================================================
+
+PURPOSE:
+--------
+The Batch Video Builder is a desktop application for macOS that automates the
+process of converting still images into AI-generated videos with audio. It
+processes batches of images through a multi-stage pipeline:
+
+Stage 1: Image Expansion (9:16 aspect ratio using bria/expand-image)
+Stage 2: Image-to-Video Generation (using minimax/hailuo-2.3)
+Stage 3: Audio Muxing (using FFmpeg)
+
+KEY CAPABILITIES:
+-----------------
+- Batch process unlimited images and audio files
+- Automatic image expansion to 9:16 aspect ratio (portrait)
+- AI video generation from expanded images with custom prompts
+- Intelligent audio randomization and assignment
+- Two modes for handling long audio (>10s):
+  * Duplicate + Reverse: Loops video by duplicating and reversing
+  * Double Generation: Generates second video from last frame of first
+- Smart duration selection (6s or 10s) for second video generation
+- Flexible audio length handling (loop audio, trim video, trim audio)
+- Simple or advanced output folder structures
+- Project save/load functionality (.bvb files)
+- Zoom interface for small displays
+- Comprehensive error handling and manual retry
+- Cost estimation with override options
+- Concurrent processing with configurable limits
+
+
+DESIGN PHILOSOPHY:
+------------------
+- MVP First: Fixed defaults with minimal initial complexity
+- Reliability: Resilient queue, graceful error handling, clear logging
+- User Experience: Dead-simple workflow in a single window
+- Extensibility: Architecture designed to easily add more AI models
+- Transparency: Show API costs, prediction times, detailed logs
+
+
+===============================================================================
+2. ARCHITECTURE & DESIGN PRINCIPLES
+===============================================================================
+
+ARCHITECTURAL PATTERN:
+----------------------
+The application follows a clear separation of concerns:
+
+┌─────────────────────────────────────────────────────────────┐
+│                      Main Window (UI Layer)                   │
+│  - User interactions                                          │
+│  - Form validation                                            │
+│  - Progress display                                           │
+└────────────────┬────────────────────────────────────────────┘
+                 │
+                 ▼
+┌─────────────────────────────────────────────────────────────┐
+│              Batch Scheduler (Orchestration Layer)            │
+│  - Queue management                                           │
+│  - Stage coordination                                         │
+│  - Worker dispatching                                         │
+│  - Cancellation handling                                      │
+└────────────────┬────────────────────────────────────────────┘
+                 │
+                 ▼
+┌─────────────────────────────────────────────────────────────┐
+│            QThreadPool Workers (Processing Layer)             │
+│  - ExpandWorker: Image expansion                              │
+│  - VideoWorker: Video generation                              │
+│  - MuxWorker: Audio muxing & optional double generation       │
+└────────────────┬────────────────────────────────────────────┘
+                 │
+                 ▼
+┌─────────────────────────────────────────────────────────────┐
+│               Service Modules (Integration Layer)             │
+│  - ReplicateClient: API communication                         │
+│  - FFmpeg Module: Video/audio processing                      │
+│  - File Utils: File system operations                         │
+│  - Logger: Dual logging (file + UI)                           │
+└─────────────────────────────────────────────────────────────┘
+
+
+CORE DESIGN PRINCIPLES:
+------------------------
+1. SEPARATION OF CONCERNS
+   - UI code (app/ui/) never directly calls APIs
+   - Core logic (app/core/) is UI-agnostic
+   - Workers are isolated, reusable components
+
+2. STAGE-BASED PIPELINE
+   - Each item progresses through defined stages
+   - Stages can fail independently
+   - Failed items can be retried from their failure point
+
+3. SIGNAL-SLOT COMMUNICATION
+   - Workers communicate via Qt signals (thread-safe)
+   - No shared state between threads
+   - UI updates only on main thread
+
+4. DEFENSIVE PROGRAMMING
+   - Extensive error handling at every level
+   - Validation before processing
+   - Graceful degradation
+
+5. EXTENSIBILITY BY DESIGN
+   - ModelSpec dataclass for future model additions
+   - Centralized configuration
+   - Pluggable workers
+
+
+===============================================================================
+3. COMPLETE FILE STRUCTURE
+===============================================================================
+
+it-does-videos/
+│
+├── app/                                    # Main application package
+│   ├── __init__.py                         # Package initialization
+│   ├── __main__.py                         # Application entry point
+│   │                                       # - Creates QApplication
+│   │                                       # - Initializes main window
+│   │                                       # - Starts event loop
+│   │
+│   ├── core/                               # Core business logic (UI-agnostic)
+│   │   ├── __init__.py
+│   │   ├── models.py                       # Data structures & enums
+│   │   │                                   # - JobItem: Single processing item
+│   │   │                                   # - JobConfig: Batch configuration
+│   │   │                                   # - JobStatus enum
+│   │   │                                   # - AudioMode, AudioLengthBehavior
+│   │   │                                   # - LongAudioMode (NEW)
+│   │   │                                   # - ModelSpec: For extensibility
+│   │   │
+│   │   ├── replicate_client.py             # Replicate API wrapper
+│   │   │                                   # - Authentication
+│   │   │                                   # - expand_image() method
+│   │   │                                   # - generate_video() method
+│   │   │                                   # - Prediction polling
+│   │   │                                   # - File downloading
+│   │   │                                   # - Data URI encoding for images
+│   │   │
+│   │   ├── ffmpeg_mux.py                   # FFmpeg utilities
+│   │   │                                   # - find_ffmpeg(): Locate executable
+│   │   │                                   # - get_media_duration()
+│   │   │                                   # - mux_audio_to_video()
+│   │   │                                   # - create_extended_video()
+│   │   │                                   # - extract_last_frame() (NEW)
+│   │   │                                   # - concatenate_videos() (NEW)
+│   │   │
+│   │   ├── file_utils.py                   # File system operations
+│   │   │                                   # - scan_images(): Find valid images
+│   │   │                                   # - scan_audios(): Find valid audio
+│   │   │                                   # - assign_audios(): Smart assignment
+│   │   │                                   # - get_output_paths(): Directory setup
+│   │   │                                   # - Supports simple & timestamped output
+│   │   │
+│   │   ├── scheduler.py                    # Batch processing orchestration
+│   │   │                                   # - BatchScheduler: Main orchestrator
+│   │   │                                   # - ExpandWorker: Image expansion
+│   │   │                                   # - VideoWorker: Video generation
+│   │   │                                   # - MuxWorker: Audio mux + double gen
+│   │   │                                   # - WorkerSignals: Thread communication
+│   │   │                                   # - Queue management
+│   │   │                                   # - Concurrency control
+│   │   │
+│   │   ├── logger.py                       # Dual logging system
+│   │   │                                   # - DualLogger: File + UI output
+│   │   │                                   # - Timestamped log files
+│   │   │                                   # - Thread-safe log emission
+│   │   │
+│   │   └── cost.py                         # Cost estimation logic
+│   │                                       # - Known: $0.04 per image expansion
+│   │                                       # - Unknown: Video cost (override option)
+│   │
+│   └── ui/                                 # User interface components
+│       ├── __init__.py
+│       ├── main_window.py                  # Main application window
+│       │                                   # - QMainWindow subclass
+│       │                                   # - All UI sections and controls
+│       │                                   # - Signal/slot connections
+│       │                                   # - Project save/load
+│       │                                   # - Zoom functionality
+│       │                                   # - Progress tracking
+│       │
+│       └── widgets.py                      # Reusable custom widgets
+│                                           # - FolderSelector: Browse folders
+│                                           # - FileSelector: Browse files
+│                                           # - CollapsibleSection: Expandable UI
+│                                           # - LabeledSlider: Slider with label
+│
+├── Documentation/                          # Project documentation
+│   └── Versions/                           # Version-specific docs
+│       └── COMPLETE_APP_DOCUMENTATION_20260105_210630.txt (this file)
+│
+├── scripts/                                # Utility scripts
+│   ├── dev_run.sh                          # Development runner
+│   ├── check_ffmpeg.py                     # Verify FFmpeg installation
+│   ├── verify_install.py                   # Check environment setup
+│   └── package.sh                          # Packaging script stub
+│
+├── requirements.txt                        # Python dependencies
+├── pyproject.toml                          # Project metadata
+├── .gitignore                              # Git exclusions
+│
+├── README.md                               # Main documentation
+├── QUICKSTART.md                           # Quick setup guide
+├── GET_STARTED.md                          # Getting started guide
+├── PROJECT_SUMMARY.md                      # Architecture overview
+├── ACCEPTANCE_TESTS.md                     # Test scenarios
+├── IMPLEMENTATION_COMPLETE.md              # Implementation summary
+├── INDEX.md                                # File navigation
+└── START_HERE.md                           # Entry point for docs
+
+
+===============================================================================
+4. CORE DATA MODELS
+===============================================================================
+
+All data models are defined in: app/core/models.py
+
+---------------------------------------------------------------------------
+JobStatus (Enum)
+---------------------------------------------------------------------------
+Represents the status of a processing stage.
+
+Values:
+  - QUEUED: Waiting to be processed
+  - RUNNING: Currently being processed
+  - DONE: Successfully completed
+  - FAILED: Processing failed (with error message stored)
+  - SKIPPED: Intentionally skipped (e.g., no audio to mux)
+  - CANCELLED: User cancelled the operation
+
+
+---------------------------------------------------------------------------
+JobItem (Dataclass)
+---------------------------------------------------------------------------
+Represents a single image/video item in the batch queue.
+
+Fields:
+  # Input
+  image_path: Path                    # Original input image
+  assigned_audio_path: Optional[Path] # Assigned audio (if any)
+  
+  # Output Paths (populated as stages complete)
+  expanded_image_path: Optional[Path] # From Stage 1 (expand)
+  raw_video_path: Optional[Path]      # From Stage 2 (video gen)
+  final_video_path: Optional[Path]    # From Stage 3 (mux)
+  
+  # Status Tracking (one per stage)
+  expand_status: JobStatus = QUEUED
+  video_status: JobStatus = QUEUED
+  mux_status: JobStatus = QUEUED
+  
+  # Error Messages (populated on failure)
+  expand_error: Optional[str] = None
+  video_error: Optional[str] = None
+  mux_error: Optional[str] = None
+  
+  # Metadata
+  expand_prediction_id: Optional[str] = None  # Replicate prediction ID
+  video_prediction_id: Optional[str] = None   # Replicate prediction ID
+  video_predict_time: Optional[float] = None  # Processing time in seconds
+
+Methods:
+  get_base_name() -> str:
+    Returns the stem of the image filename (no extension)
+  
+  has_failed() -> bool:
+    Returns True if any stage has FAILED status
+  
+  is_complete() -> bool:
+    Returns True if all stages are DONE or SKIPPED
+  
+  to_dict() -> Dict[str, Any]:
+    Serializes to dictionary for JSON export
+
+
+---------------------------------------------------------------------------
+AudioMode (Enum)
+---------------------------------------------------------------------------
+Determines how audio files are assigned to videos.
+
+Values:
+  - RANDOM_ONE_TO_ONE: Randomly assign one audio per video (no repeats
+                       until necessary, then reshuffle and cycle)
+  - SINGLE_FOR_ALL: Use one specific audio file for all videos
+
+
+---------------------------------------------------------------------------
+AudioLengthBehavior (Enum)
+---------------------------------------------------------------------------
+What to do when audio is SHORTER than video.
+
+Values:
+  - LOOP_AUDIO: Loop the audio to fill video duration (default)
+  - TRIM_VIDEO: Cut the video to match audio length
+
+
+---------------------------------------------------------------------------
+LongAudioMode (Enum) **NEW**
+---------------------------------------------------------------------------
+What to do when audio is LONGER than video (>10 seconds).
+Only applies if loop_video_for_long_audio is enabled.
+
+Values:
+  - DUPLICATE_REVERSE: Duplicate the original video and reverse it,
+                       concatenate, trim to audio length
+  - DOUBLE_GENERATION: Extract last frame from first video, generate
+                       a second video from it, concatenate both videos,
+                       trim to audio length
+
+
+---------------------------------------------------------------------------
+JobConfig (Dataclass)
+---------------------------------------------------------------------------
+Configuration for an entire batch job.
+
+Fields:
+  # Folders
+  images_folder: Path              # Input images directory
+  audios_folder: Optional[Path]    # Input audios directory (optional)
+  output_folder: Path              # Output directory
+  
+  # Replicate API
+  replicate_token: str             # API authentication token
+  prompt: str                      # Text prompt for video generation
+  
+  # Audio Settings
+  audio_mode: AudioMode = RANDOM_ONE_TO_ONE
+  single_audio_path: Optional[Path] = None  # For SINGLE_FOR_ALL mode
+  audio_length_behavior: AudioLengthBehavior = LOOP_AUDIO
+  loop_video_for_long_audio: bool = False   # Enable long audio handling
+  long_audio_mode: LongAudioMode = DUPLICATE_REVERSE  # How to handle long audio
+  
+  # Output Settings
+  simple_output: bool = False      # True: flat folder, False: timestamped subfolders
+  
+  # Concurrency Limits
+  expand_concurrency: int = 2      # Max parallel image expansions
+  video_concurrency: int = 1       # Max parallel video generations
+  mux_concurrency: int = 2         # Max parallel audio muxing operations
+  
+  # Retry Settings
+  auto_retry: bool = False         # Auto-retry on failure (MVP: disabled)
+  retry_count: int = 3             # Number of retry attempts
+  
+  # Cost Estimation
+  video_cost_override: Optional[float] = None  # Manual override for video cost
+  
+  # Fixed for MVP
+  target_aspect: str = "9:16"      # Fixed aspect ratio
+  video_length_seconds: int = 10   # Fixed video duration
+  
+  # Job Metadata
+  job_id: str = <timestamp>        # Auto-generated from current datetime
+
+Methods:
+  to_dict() -> Dict[str, Any]:
+    Serializes to dictionary for project save/load
+
+
+---------------------------------------------------------------------------
+ModelSpec (Dataclass)
+---------------------------------------------------------------------------
+Specification for a Replicate model. Designed for future extensibility
+to easily add more models.
+
+Fields:
+  name: str                        # Human-readable name
+  slug: str                        # Replicate model slug (owner/model:version)
+  stage: str                       # "expand" or "video"
+  default_params: Dict[str, Any]   # Default parameters for this model
+
+Current Instances:
+  EXPAND_MODEL = ModelSpec(
+    name="Bria Expand Image",
+    slug="bria/expand-image",
+    stage="expand",
+    default_params={}
+  )
+  
+  VIDEO_MODEL = ModelSpec(
+    name="Hailuo 2.3",
+    slug="minimax/hailuo-2.3",
+    stage="video",
+    default_params={"duration": "10 seconds"}
+  )
+
+
+===============================================================================
+5. PROCESSING PIPELINE & WORKFLOW
+===============================================================================
+
+OVERVIEW:
+---------
+The application processes images through a three-stage pipeline. Each stage
+is handled by dedicated worker threads managed by QThreadPool.
+
+┌──────────┐     ┌──────────┐     ┌──────────┐
+│  STAGE 1 │ --> │  STAGE 2 │ --> │  STAGE 3 │
+│  EXPAND  │     │  VIDEO   │     │   MUX    │
+└──────────┘     └──────────┘     └──────────┘
+    │                 │                 │
+    ▼                 ▼                 ▼
+ 9:16 Image      10s Video        Final Video
+                                   with Audio
+
+
+STAGE 1: IMAGE EXPANSION
+-------------------------
+Worker: ExpandWorker
+API: bria/expand-image (Replicate)
+Input: Original image (any aspect ratio)
+Output: Expanded image (9:16 aspect ratio)
+
+Process:
+1. Read original image from disk
+2. Submit to Replicate API with aspect_ratio="9:16"
+3. Poll prediction until complete (timeout: 600s)
+4. Download expanded image to: expanded_images/<base>__expanded.png
+5. Update JobItem.expanded_image_path
+6. Emit task_completed signal
+7. Scheduler automatically enqueues Stage 2 for this item
+
+Error Handling:
+- API errors: Log and mark as FAILED
+- Download errors: Log and mark as FAILED
+- Timeout: Raise TimeoutError after 600s
+
+
+STAGE 2: VIDEO GENERATION
+--------------------------
+Worker: VideoWorker
+API: minimax/hailuo-2.3 (Replicate)
+Input: Expanded image (9:16) + text prompt
+Output: 10-second video (MP4)
+
+Process:
+1. Verify expanded_image_path exists
+2. Convert image to Data URI (base64-encoded PNG or JPEG)
+3. Submit to Replicate API with parameters:
+   - first_frame_image: Data URI (IMPORTANT: not "image"!)
+   - prompt: User-provided text prompt
+   - duration: 10 (integer, not string!)
+   - resolution: "768p" (supports 10s duration)
+   - prompt_optimizer: True
+4. Poll prediction until complete (timeout: 600s)
+5. Download video to: raw_videos/<base>__hailuo.mp4
+6. Update JobItem.raw_video_path
+7. Store prediction metadata (predict_time, prediction_id)
+8. Emit task_completed signal
+9. Scheduler automatically enqueues Stage 3 for this item
+
+Critical Implementation Notes:
+- Parameter name is "first_frame_image", NOT "image"
+- Duration must be integer (10), NOT string ("10")
+- Data URI format: "data:image/png;base64,<base64_data>"
+- Resolution "768p" allows 10s duration (1080p limited to 6s)
+
+Error Handling:
+- API errors: Log detailed error from prediction.error
+- Download errors: Log and mark as FAILED
+- Timeout: Raise TimeoutError after 600s
+
+
+STAGE 3: AUDIO MUXING (+ OPTIONAL DOUBLE GENERATION)
+-----------------------------------------------------
+Worker: MuxWorker
+Tools: FFmpeg (+ optional Replicate for double generation)
+Input: Raw video + assigned audio
+Output: Final video with audio muxed
+
+Process:
+1. Verify raw_video_path exists
+2. Check if audio is assigned (if not, skip and mark SKIPPED)
+3. Get audio and video durations using FFmpeg
+
+4. IF loop_video_for_long_audio is enabled AND audio > video + 1s:
+   
+   4a. IF long_audio_mode == DOUBLE_GENERATION:
+       - Calculate remaining duration needed
+       - Choose video duration: 6s if remaining ≤ 6s, else 10s
+       - Extract last frame from first video
+       - Generate second video from last frame using Replicate
+       - Download second video
+       - Concatenate first + second videos using FFmpeg
+       - Use concatenated video for muxing
+   
+   4b. ELSE (long_audio_mode == DUPLICATE_REVERSE):
+       - Handled by mux_audio_to_video() function
+       - Duplicates and reverses video to match audio length
+
+5. Call mux_audio_to_video() with appropriate flags:
+   - loop_audio: True/False based on AudioLengthBehavior
+   - trim_video: True/False based on AudioLengthBehavior
+   - loop_video_for_long_audio: True only for DUPLICATE_REVERSE mode
+   
+6. FFmpeg muxes audio onto video, handling length differences
+7. Output saved to: final_videos/<base>__final.mp4
+8. Update JobItem.final_video_path
+9. Emit task_completed signal
+
+FFmpeg Commands Used:
+- Loop audio: -stream_loop -1 -i audio.mp3 -t <video_duration>
+- Trim video: -t <audio_duration>
+- Concatenate: -f concat -safe 0 -i concat_list.txt
+- Extract frame: -sseof -0.5 -frames:v 1
+
+Error Handling:
+- FFmpeg errors: Log stderr output
+- API errors (double generation): Log and fail
+- Missing files: Check existence before processing
+
+
+AUDIO ASSIGNMENT LOGIC:
+------------------------
+Function: assign_audios() in file_utils.py
+
+Mode: RANDOM_ONE_TO_ONE
+  - If num_audios >= num_videos: Shuffle and assign 1:1
+  - If num_audios < num_videos: Cycle through shuffled list, reshuffle
+                                 when all audios used once
+  - Goal: Minimize repeats, randomize order
+
+Mode: SINGLE_FOR_ALL
+  - Assign the same audio file to all videos
+
+
+CONCURRENCY CONTROL:
+--------------------
+BatchScheduler manages three separate worker pools:
+- expand_pool: Handles all ExpandWorker tasks
+- video_pool: Handles all VideoWorker tasks
+- mux_pool: Handles all MuxWorker tasks
+
+Each pool has configurable max workers (concurrency limit).
+
+Default Limits:
+- Expand: 2 concurrent (I/O + API bound)
+- Video: 1 concurrent (Expensive, long-running)
+- Mux: 2 concurrent (FFmpeg is fast, CPU bound)
+
+The scheduler ensures:
+1. No more than max_workers per stage are running simultaneously
+2. Items progress from expand -> video -> mux sequentially
+3. Failed items stop progressing (manual retry required)
+4. Cancelled items are marked CANCELLED and skip all remaining stages
+
+
+CANCELLATION:
+-------------
+When user clicks "Cancel":
+1. Scheduler sets self.should_cancel = True
+2. No new workers are enqueued
+3. Currently running workers finish their task
+4. Remaining queued items marked as CANCELLED
+5. UI re-enabled for new batch or retry
+
+
+RETRY LOGIC:
+------------
+"Retry Failed" button:
+1. Finds all items with has_failed() == True
+2. For each failed item:
+   - If expand_status == FAILED: Enqueue ExpandWorker
+   - Elif video_status == FAILED: Enqueue VideoWorker
+   - Elif mux_status == FAILED: Enqueue MuxWorker
+3. Reset status from FAILED to QUEUED
+4. Clear error message
+5. Resume processing from failure point
+
+
+===============================================================================
+6. REPLICATE API INTEGRATION
+===============================================================================
+
+Module: app/core/replicate_client.py
+SDK: replicate-python (pip install replicate>=0.25.0)
+
+---------------------------------------------------------------------------
+Class: ReplicateClient
+---------------------------------------------------------------------------
+
+Constructor:
+  __init__(self, api_token: str)
+    - Initializes replicate.Client with provided token
+    - Stores token for reference
+
+Methods:
+
+1. test_connection() -> Tuple[bool, Optional[str]]
+   ---------------------------------------------------------------------------
+   Purpose: Validate API token by attempting to list models
+   Returns: (success, error_message)
+   
+   Implementation:
+     try:
+       list(self.client.models.list())
+       return True, None
+     except ReplicateError as e:
+       return False, f"Replicate API error: {str(e)}"
+
+
+2. expand_image(image_path, target_aspect="9:16")
+   -> Tuple[bool, Optional[str], Optional[str], Optional[Dict]]
+   ---------------------------------------------------------------------------
+   Purpose: Expand image to target aspect ratio
+   API: bria/expand-image
+   Returns: (success, output_url, prediction_id, metadata)
+   
+   Implementation:
+     - Open image file in binary mode
+     - Create prediction with:
+       * model: "bria/expand-image"
+       * input: {"image": file_handle, "aspect_ratio": "9:16"}
+     - Poll until prediction.status in ["succeeded", "failed", "canceled"]
+     - If succeeded: Extract output URL (handle list or string)
+     - Return metadata including predict_time and prediction ID
+   
+   Critical Details:
+     - Input parameter name: "image"
+     - Input parameter name: "aspect_ratio"
+     - Output is an image URL (string or list with one element)
+     - Metadata includes: predict_time, id
+
+
+3. generate_video(image_path, prompt, duration=10)
+   -> Tuple[bool, Optional[str], Optional[str], Optional[Dict]]
+   ---------------------------------------------------------------------------
+   Purpose: Generate video from image + prompt
+   API: minimax/hailuo-2.3
+   Returns: (success, output_url, prediction_id, metadata)
+   
+   Implementation:
+     - Read image file as binary data
+     - Base64 encode the image data
+     - Determine MIME type (image/png or image/jpeg)
+     - Create Data URI: "data:{mime_type};base64,{base64_data}"
+     - Create prediction with:
+       * model: "minimax/hailuo-2.3"
+       * input: {
+           "first_frame_image": data_uri,
+           "prompt": prompt,
+           "duration": 10,  # INTEGER!
+           "resolution": "768p",
+           "prompt_optimizer": True
+         }
+     - Poll until prediction completes
+     - If succeeded: Extract video URL
+     - Return metadata including predict_time and prediction ID
+   
+   Critical Details:
+     - Parameter name: "first_frame_image" (NOT "image"!)
+     - Must use Data URI format (not file handle or file path)
+     - duration must be INTEGER (not string!)
+     - resolution "768p" supports 10s, "1080p" only supports 6s
+     - prompt_optimizer improves prompt quality
+   
+   Common Errors & Fixes:
+     - "Invalid type. Expected: integer, given: string":
+       → Fixed by passing duration as int (10) not str ("10")
+     - Video doesn't use first frame:
+       → Fixed by using "first_frame_image" parameter
+       → Fixed by using Data URI encoding
+
+
+4. download_file(url, output_path) -> Tuple[bool, Optional[str]]
+   ---------------------------------------------------------------------------
+   Purpose: Download file from URL to local path
+   Returns: (success, error_message)
+   
+   Implementation:
+     - Use requests.get() with stream=True
+     - Ensure output directory exists
+     - Write file in chunks (8192 bytes)
+     - Timeout: 300 seconds
+
+
+5. _wait_for_prediction(prediction, timeout=600, poll_interval=2.0)
+   ---------------------------------------------------------------------------
+   Purpose: Poll Replicate prediction until completion
+   Parameters:
+     - prediction: Replicate prediction object
+     - timeout: Max wait time (seconds)
+     - poll_interval: Seconds between polls
+   Returns: Updated prediction object
+   
+   Implementation:
+     - Loop while status not in ["succeeded", "failed", "canceled"]
+     - Sleep poll_interval seconds
+     - Call prediction.reload() to fetch latest status
+     - Raise TimeoutError if timeout exceeded
+
+
+AUTHENTICATION:
+---------------
+API token is stored in: ~/.batch_video_builder/config.json
+
+Structure:
+  {
+    "replicate_token": "r8_..."
+  }
+
+Security:
+- File permissions set to 0600 (owner read/write only)
+- Created automatically on first token save
+- Not committed to git (.gitignore includes this directory)
+
+
+RATE LIMITING:
+--------------
+Replicate has no explicit rate limits mentioned, but:
+- Concurrent prediction limits may apply per account
+- Default video_concurrency=1 to avoid overwhelming API
+- Expand and mux operations can be more concurrent
+
+
+ERROR HANDLING:
+---------------
+All API calls wrapped in try-except blocks:
+- ReplicateError: API-specific errors (auth, validation, etc.)
+- TimeoutError: Prediction took too long
+- requests.RequestException: Download errors
+- Exception: Catch-all for unexpected errors
+
+All errors logged with full context and returned to caller.
+
+
+===============================================================================
+7. FFMPEG INTEGRATION
+===============================================================================
+
+Module: app/core/ffmpeg_mux.py
+Requirement: FFmpeg must be installed (brew install ffmpeg)
+
+---------------------------------------------------------------------------
+Key Functions
+---------------------------------------------------------------------------
+
+1. find_ffmpeg() -> Optional[Path]
+   ---------------------------------------------------------------------------
+   Purpose: Locate FFmpeg executable
+   
+   Search Order:
+     1. shutil.which("ffmpeg") - checks PATH
+     2. /opt/homebrew/bin/ffmpeg - Apple Silicon Homebrew
+     3. /usr/local/bin/ffmpeg - Intel Homebrew
+   
+   Returns: Path to ffmpeg executable or None
+
+
+2. check_ffmpeg_installed() -> Tuple[bool, Optional[str]]
+   ---------------------------------------------------------------------------
+   Purpose: Verify FFmpeg is installed and get version
+   
+   Implementation:
+     - Call find_ffmpeg()
+     - If found, run: ffmpeg -version
+     - Parse version string from output
+     - Return (True, version_string) or (False, error_message)
+
+
+3. get_media_duration(file_path) -> Optional[float]
+   ---------------------------------------------------------------------------
+   Purpose: Get duration of audio or video file in seconds
+   
+   Implementation:
+     - Run: ffprobe -v error -show_entries format=duration
+              -of default=noprint_wrappers=1:nokey=1 <file>
+     - Parse float from output
+     - Returns None on error
+
+
+4. mux_audio_to_video(video_path, audio_path, output_path, **options)
+   -> Tuple[bool, Optional[str]]
+   ---------------------------------------------------------------------------
+   Purpose: Mux audio onto video with length handling
+   
+   Parameters:
+     - video_path: Input video file
+     - audio_path: Input audio file
+     - output_path: Output video file
+     - loop_audio: If True, loop audio to fill video (default True)
+     - trim_video: If True, trim video to audio length (default False)
+     - loop_video_for_long_audio: If True, duplicate+reverse video for
+                                   long audio (default False)
+     - ffmpeg_path: Optional explicit path to ffmpeg
+   
+   Returns: (success, error_message)
+   
+   Implementation Logic:
+     A. Get durations of video and audio
+     B. Determine behavior based on flags:
+     
+     CASE 1: loop_video_for_long_audio=True AND audio > video + 1s
+       - Call create_extended_video() to duplicate+reverse
+       - Use extended video for muxing
+       - Trim to audio length
+     
+     CASE 2: trim_video=True AND audio < video
+       - Trim video to audio length
+       - Command: ffmpeg -i video -i audio -t <audio_dur> -c:v copy
+                  -c:a aac -shortest output
+     
+     CASE 3: loop_audio=True AND audio < video
+       - Loop audio to fill video
+       - Command: ffmpeg -stream_loop -1 -i audio -i video
+                  -t <video_dur> -c:v copy -c:a aac -shortest output
+     
+     DEFAULT:
+       - Simple mux
+       - Command: ffmpeg -i video -i audio -c:v copy -c:a aac
+                  -shortest output
+     
+     If -c:v copy fails (codec incompatibility), retry with re-encode:
+       -c:v libx264 -preset veryfast -crf 18
+
+
+5. create_extended_video(video_path, audio_duration, output_path)
+   -> Tuple[bool, Optional[str]]
+   ---------------------------------------------------------------------------
+   Purpose: Duplicate and reverse video to match audio duration
+   
+   Implementation:
+     - Get video duration
+     - Calculate repetitions needed: ceil(audio_dur / video_dur)
+     - Create temp reversed video: ffmpeg -i input -vf reverse
+     - Concatenate: original, reversed, original, reversed, ...
+     - Trim to exact audio duration
+     - Clean up temp files
+
+
+6. extract_last_frame(video_path, output_image_path) **NEW**
+   -> Tuple[bool, Optional[str]]
+   ---------------------------------------------------------------------------
+   Purpose: Extract last frame from video as image
+   
+   Implementation:
+     - Command: ffmpeg -sseof -0.5 -i video -frames:v 1 -q:v 2 output.png
+     - -sseof -0.5: Seek to 0.5 seconds before end
+     - -frames:v 1: Extract one frame
+     - -q:v 2: High quality
+   
+   Returns: (success, error_message)
+   Output: PNG image of last frame
+
+
+7. concatenate_videos(video_paths, output_path) **NEW**
+   -> Tuple[bool, Optional[str]]
+   ---------------------------------------------------------------------------
+   Purpose: Concatenate multiple videos in order
+   
+   Implementation:
+     - Create temporary concat list file:
+       file '/absolute/path/to/video1.mp4'
+       file '/absolute/path/to/video2.mp4'
+     - Command: ffmpeg -f concat -safe 0 -i concat_list.txt
+                -c copy output.mp4
+     - If copy fails (codec mismatch), retry with re-encode:
+       -c:v libx264 -preset veryfast -crf 18 -c:a aac
+     - Clean up concat list file
+   
+   Returns: (success, error_message)
+
+
+COMMON FFMPEG COMMANDS REFERENCE:
+----------------------------------
+
+Get Duration:
+  ffprobe -v error -show_entries format=duration \
+    -of default=noprint_wrappers=1:nokey=1 input.mp4
+
+Simple Mux (prefer copy, no re-encode):
+  ffmpeg -i input.mp4 -i audio.mp3 -c:v copy -c:a aac \
+    -shortest output.mp4
+
+Loop Audio:
+  ffmpeg -stream_loop -1 -i audio.mp3 -i input.mp4 \
+    -t <video_duration> -c:v copy -c:a aac -shortest output.mp4
+
+Trim Video:
+  ffmpeg -i input.mp4 -i audio.mp3 -t <audio_duration> \
+    -c:v copy -c:a aac -shortest output.mp4
+
+Reverse Video:
+  ffmpeg -i input.mp4 -vf reverse -an reversed.mp4
+
+Concatenate (using concat demuxer):
+  ffmpeg -f concat -safe 0 -i list.txt -c copy output.mp4
+
+Extract Frame:
+  ffmpeg -sseof -0.5 -i input.mp4 -frames:v 1 output.png
+
+Re-encode (when copy fails):
+  ffmpeg -i input.mp4 -i audio.mp3 -c:v libx264 -preset veryfast \
+    -crf 18 -c:a aac output.mp4
+
+
+===============================================================================
+8. USER INTERFACE STRUCTURE
+===============================================================================
+
+Module: app/ui/main_window.py
+Framework: PySide6 (Qt 6)
+Window: QMainWindow with QScrollArea for small screen support
+
+---------------------------------------------------------------------------
+Main Window Layout
+---------------------------------------------------------------------------
+
+┌─────────────────────────────────────────────────────────────────┐
+│  Batch Video Builder (Replicate)                          [Zoom]│
+├─────────────────────────────────────────────────────────────────┤
+│  ┌───────────────────────────────────────────────────────────┐ │
+│  │ API TOKEN                                                 │ │
+│  │ [Replicate API Token: ***********************] [Test]    │ │
+│  └───────────────────────────────────────────────────────────┘ │
+│                                                                 │
+│  ┌───────────────────────────────────────────────────────────┐ │
+│  │ INPUT / OUTPUT FOLDERS                                    │ │
+│  │ Images: [/path/to/images] [Browse] (X images found)      │ │
+│  │ Audios: [/path/to/audios] [Browse] (X audios found)      │ │
+│  │ Output: [/path/to/output] [Browse]                        │ │
+│  └───────────────────────────────────────────────────────────┘ │
+│                                                                 │
+│  ┌───────────────────────────────────────────────────────────┐ │
+│  │ PROMPT                                                    │ │
+│  │ [Multiline text input for video generation prompt]       │ │
+│  └───────────────────────────────────────────────────────────┘ │
+│                                                                 │
+│  ┌───────────────────────────────────────────────────────────┐ │
+│  │ SETTINGS                                                  │ │
+│  │ Target aspect: 9:16 (fixed)                               │ │
+│  │ Video length: 10s (fixed)                                 │ │
+│  │                                                            │ │
+│  │ [▼ Audio Settings]                                        │ │
+│  │    Audio mode:                                            │ │
+│  │      (•) Random 1:1                                       │ │
+│  │      ( ) Single for all [Choose file...]                 │ │
+│  │    If audio shorter: [Loop audio ▾]                       │ │
+│  │    [✓] Enable long audio (>10s)                           │ │
+│  │        Mode: [Duplicate + Reverse ▾]                      │ │
+│  │                                                            │ │
+│  │ [▼ Output Settings]                                       │ │
+│  │    [✓] Simple output (single folder)                      │ │
+│  └───────────────────────────────────────────────────────────┘ │
+│                                                                 │
+│  ┌───────────────────────────────────────────────────────────┐ │
+│  │ RUN CONTROLS                                              │ │
+│  │ [Run Batch] [Cancel] [Retry Failed] [Open Output]        │ │
+│  │ [Save Project] [Load Project]                             │ │
+│  │ Cost: Expand $X.XX | Video: unknown | Total: $X.XX+      │ │
+│  └───────────────────────────────────────────────────────────┘ │
+│                                                                 │
+│  ┌───────────────────────────────────────────────────────────┐ │
+│  │ PROGRESS                                                  │ │
+│  │ [=================>                ] 15/20                │ │
+│  │ Expand: 20/20 | Video: 18/20 | Mux: 15/20                │ │
+│  │                                                            │ │
+│  │ ┌─────────────────────────────────────────────────────┐   │ │
+│  │ │ File    │ Expand │ Video │ Mux │ Notes               │   │ │
+│  │ ├─────────────────────────────────────────────────────┤   │ │
+│  │ │ img1.jpg│ Done   │ Done  │ Done│                     │   │ │
+│  │ │ img2.png│ Done   │ Done  │ Run │ Muxing audio...     │   │ │
+│  │ │ img3.jpg│ Done   │ Run   │ Que │ Generating video... │   │ │
+│  │ └─────────────────────────────────────────────────────┘   │ │
+│  └───────────────────────────────────────────────────────────┘ │
+│                                                                 │
+│  ┌───────────────────────────────────────────────────────────┐ │
+│  │ LOG                                                       │ │
+│  │ [19:06:58] INFO: Starting batch job: 3 items             │ │
+│  │ [19:06:58] INFO: [img1] Starting image expansion         │ │
+│  │ [19:07:08] INFO: [img1] Expand complete                  │ │
+│  │ [19:07:08] INFO: [img1] Starting video generation        │ │
+│  │ ...                                                        │ │
+│  └───────────────────────────────────────────────────────────┘ │
+│                                                                 │
+│  [▼ Advanced]                                                  │
+│     Expand concurrency: [▬▬▬▬▬▬▬] 2                           │
+│     Video concurrency:  [▬▬] 1                                 │
+│     Mux concurrency:    [▬▬▬▬▬▬▬] 2                           │
+│     Video cost override: [___] $/video                         │
+└─────────────────────────────────────────────────────────────────┘
+
+
+---------------------------------------------------------------------------
+Custom Widgets (app/ui/widgets.py)
+---------------------------------------------------------------------------
+
+1. FolderSelector
+   - Combines QLineEdit (read-only) + QPushButton (Browse)
+   - Emits folder_changed signal when new folder selected
+   - Displays friendly error if folder doesn't exist
+
+2. FileSelector
+   - Similar to FolderSelector but for files
+   - Accepts file filters (e.g., "Audio Files (*.mp3 *.wav)")
+   - Emits file_changed signal
+
+3. CollapsibleSection
+   - Clickable header that expands/collapses content
+   - Uses QPropertyAnimation for smooth expand/collapse
+   - Remembers state (expanded/collapsed)
+   - Used for Audio Settings, Output Settings, Advanced
+
+4. LabeledSlider
+   - QSlider with integrated QLabel showing current value
+   - Updates label dynamically as slider moves
+   - Used for concurrency controls
+
+
+---------------------------------------------------------------------------
+Key UI Features
+---------------------------------------------------------------------------
+
+1. ZOOM FUNCTIONALITY **NEW**
+   - Buttons: [+] [-] [Reset]
+   - Zoom factors: 0.7x, 0.8x, 0.9x, 1.0x (default), 1.1x, 1.2x
+   - Applies CSS-like scaling to entire application
+   - Scales fonts, widgets, spacing dynamically
+   - Persisted in zoom_label for user feedback
+   
+   Implementation:
+     - Maintain zoom_factor attribute (default 1.0)
+     - On zoom change, call _apply_zoom()
+     - _apply_zoom() sets QApplication stylesheet with scaled font sizes
+     - Adjusts widget minimum sizes proportionally
+
+2. PROJECT SAVE/LOAD **NEW**
+   - File extension: .bvb (Batch Video Builder)
+   - Saves all settings: folders, prompt, audio mode, checkboxes, sliders
+   - JSON format for human readability
+   - QFileDialog for save/load location
+   
+   Saved Data:
+     - All folder paths
+     - Prompt text
+     - Audio mode and settings
+     - Audio length behavior
+     - Long audio enabled + mode
+     - Simple output checkbox
+     - Concurrency sliders
+     - Video cost override
+   
+   Implementation:
+     - _save_project(): Serialize UI state to JSON, write file
+     - _load_project(): Read JSON, restore all UI controls
+
+3. COLLAPSIBLE SECTIONS
+   - Audio Settings (collapsible)
+   - Output Settings (collapsible)
+   - Advanced (collapsible)
+   - Reduces visual clutter on small screens
+   - Click header to toggle
+
+4. SCROLLABLE INTERFACE
+   - Entire main layout wrapped in QScrollArea
+   - Enables use on small displays (min 900x700)
+   - Scroll with mouse wheel or trackpad
+
+5. VALIDATION
+   - "Run Batch" disabled until:
+     * Replicate token provided
+     * Images folder selected
+     * Output folder selected
+     * Prompt entered
+   - Audios folder optional (can run without)
+
+6. COST ESTIMATION
+   - Real-time calculation on folder selection
+   - Expand cost: $0.04 × num_images
+   - Video cost: "unknown" or manual override × num_videos
+   - Total: Sum with "+" if video cost unknown
+
+7. PROGRESS TRACKING
+   - Overall progress bar
+   - Per-stage counters (done/total)
+   - Per-item status table
+   - Real-time log panel
+   - All updates thread-safe via Qt signals
+
+
+---------------------------------------------------------------------------
+Signal/Slot Connections
+---------------------------------------------------------------------------
+
+UI to Core:
+  - "Run Batch" clicked → _run_batch()
+  - "Cancel" clicked → _cancel_batch()
+  - "Retry Failed" clicked → _retry_failed()
+  - "Test Token" clicked → _test_token()
+  - Folder selected → _on_images_folder_changed(), etc.
+
+Core to UI:
+  - BatchScheduler.job_started → _on_job_started()
+  - BatchScheduler.job_completed → _on_job_completed()
+  - BatchScheduler.stage_progress → _on_stage_progress()
+  - BatchScheduler.item_status_changed → _on_item_status_changed()
+  - DualLogger.log_signal → _append_log()
+
+Worker to Scheduler:
+  - WorkerSignals.task_completed → _on_expand_completed(), etc.
+  - WorkerSignals.progress_update → emit stage_progress
+
+
+===============================================================================
+9. CONCURRENCY & THREADING
+===============================================================================
+
+THREADING MODEL:
+----------------
+The application uses Qt's QThreadPool for background processing.
+Main thread handles UI, worker threads handle I/O and API calls.
+
+Architecture:
+  - Main Thread: UI event loop, signal handling, UI updates
+  - QThreadPool: Manages worker thread pool
+  - QRunnable Workers: Individual tasks (expand, video, mux)
+
+Thread Safety:
+  - Workers never access UI directly
+  - All communication via Qt signals (thread-safe)
+  - No shared mutable state between threads
+  - Each JobItem has its own data (not shared across workers)
+
+
+WORKER LIFECYCLE:
+-----------------
+1. Scheduler creates worker instance (QRunnable subclass)
+2. Connect worker.signals to scheduler slots
+3. Call QThreadPool.start(worker)
+4. Worker.run() executes on background thread
+5. Worker emits signals during processing
+6. Worker finishes, thread returns to pool
+7. Scheduler receives task_completed signal
+8. Scheduler enqueues next stage for that item
+
+
+QTHREADPOOL BENEFITS:
+---------------------
+- Automatic thread reuse (no overhead of creating/destroying threads)
+- Configurable max thread count per pool
+- Graceful handling of exceptions in workers
+- No need for manual thread synchronization
+
+
+SYNCHRONIZATION:
+----------------
+No explicit locks needed because:
+  - Each JobItem processed by one worker at a time (per stage)
+  - Workers don't share data
+  - UI updates only on main thread via signals
+  - Qt's signal/slot mechanism is thread-safe
+
+
+===============================================================================
+10. ERROR HANDLING & RETRY LOGIC
+===============================================================================
+
+ERROR HANDLING STRATEGY:
+------------------------
+The application uses a "fail-safe" approach:
+  - Errors don't crash the app
+  - Failed items marked clearly
+  - Other items continue processing
+  - User can manually retry failed items
+
+ERROR CATEGORIES:
+-----------------
+1. VALIDATION ERRORS
+   - Caught before processing starts
+   - E.g., missing token, invalid folder
+   - Shown as QMessageBox warning
+
+2. API ERRORS
+   - Replicate authentication failures
+   - Replicate API validation errors
+   - Prediction failures
+   - Network errors
+   - Handled in ReplicateClient, returned as (False, error_msg)
+
+3. FILE SYSTEM ERRORS
+   - File not found
+   - Permission denied
+   - Disk full
+   - Handled in file_utils and workers
+
+4. FFMPEG ERRORS
+   - FFmpeg not installed
+   - Invalid video/audio files
+   - Codec errors
+   - Handled in ffmpeg_mux, logged stderr output
+
+5. UNEXPECTED ERRORS
+   - Catch-all Exception handlers in all workers
+   - Logged with full traceback
+   - Item marked FAILED with error message
+
+
+RETRY MECHANISM:
+----------------
+Auto-Retry (MVP: Disabled):
+  - Checkbox in Advanced section
+  - If enabled, failed tasks automatically retry N times
+  - Not implemented in MVP (future feature)
+
+Manual Retry:
+  - "Retry Failed" button
+  - Finds all items with has_failed() == True
+  - For each failed item:
+    * Determine which stage failed
+    * Reset status to QUEUED
+    * Clear error message
+    * Re-enqueue worker for that stage
+  - Items retry from failure point (not from beginning)
+
+
+LOGGING:
+--------
+All errors logged to two destinations:
+  1. Log file: output/run_logs/run_<timestamp>.log
+  2. UI log panel: Real-time scrolling text
+
+Log Format:
+  [HH:MM:SS] LEVEL: [item_name] Message
+
+Levels:
+  - INFO: Normal progress updates
+  - ERROR: Failures and exceptions
+  - DEBUG: (Optional) Detailed debugging info
+
+Log Context:
+  - Every log includes item base name for traceability
+  - API errors include full error details
+  - FFmpeg errors include command and stderr
+
+
+===============================================================================
+11. COST ESTIMATION
+===============================================================================
+
+Module: app/core/cost.py
+
+KNOWN COSTS:
+------------
+Image Expansion (bria/expand-image):
+  - $0.04 per output image
+  - Calculated as: num_images × $0.04
+
+UNKNOWN COSTS:
+--------------
+Video Generation (minimax/hailuo-2.3):
+  - Replicate uses time-based billing
+  - Exact cost not exposed via API
+  - Varies by prediction duration and hardware
+  
+  Workaround:
+    - Display "unknown (time-based billing)" by default
+    - Provide override field: "Assume $ per video"
+    - If user enters override: estimated cost = num_videos × override
+    - If no override: show "unknown" or "$0.00+"
+
+TOTAL COST:
+-----------
+Format:
+  Expand: $X.XX | Video: unknown | Total: $X.XX+
+
+If video cost override provided:
+  Expand: $X.XX | Video: $Y.YY | Total: $Z.ZZ
+
+The "+" indicates incomplete information.
+
+
+COST DISPLAY:
+-------------
+Location: Below "Run Controls" section
+Updates: Real-time when folders selected or override changed
+Purpose: Transparency for user budget planning
+
+
+===============================================================================
+12. PROJECT SAVE/LOAD FUNCTIONALITY
+===============================================================================
+
+Feature: Save and load all project settings to/from .bvb files
+Module: app/ui/main_window.py (methods: _save_project, _load_project)
+Format: JSON
+
+SAVED DATA:
+-----------
+{
+  "images_folder": "/path/to/images",
+  "audios_folder": "/path/to/audios",
+  "output_folder": "/path/to/output",
+  "prompt": "User's video generation prompt",
+  "audio_mode": "random_1to1",
+  "single_audio_path": null,
+  "audio_behavior": "loop_audio",
+  "loop_video_for_long_audio": true,
+  "long_audio_mode": "double_generation",
+  "simple_output": false,
+  "expand_concurrency": 2,
+  "video_concurrency": 1,
+  "mux_concurrency": 2,
+  "video_cost_override": null
+}
+
+NOT SAVED:
+----------
+- Replicate API token (security: stored separately)
+- Current job progress/status
+- Log contents
+- Output files
+
+
+WORKFLOW:
+---------
+Save:
+  1. User clicks "Save Project"
+  2. QFileDialog opens with filter "Batch Video Builder (*.bvb)"
+  3. User chooses location and filename
+  4. _save_project() collects all UI state
+  5. JSON written to file
+  6. Success message shown
+
+Load:
+  1. User clicks "Load Project"
+  2. QFileDialog opens with filter "Batch Video Builder (*.bvb)"
+  3. User selects .bvb file
+  4. _load_project() reads and parses JSON
+  5. All UI controls restored to saved values
+  6. Folder validation performed
+  7. Cost estimation updated
+
+
+USE CASES:
+----------
+- Save different configurations for different projects
+- Share settings with team members
+- Quickly switch between common configurations
+- Resume work on a project later
+
+
+===============================================================================
+13. RECENT FEATURES & CHANGES
+===============================================================================
+
+This section documents features added after initial MVP implementation.
+
+---------------------------------------------------------------------------
+Feature 1: DOUBLE GENERATION MODE (January 5, 2026)
+---------------------------------------------------------------------------
+Problem:
+  Original implementation only supported "duplicate + reverse" for long
+  audio. Users wanted ability to generate a second video from the last
+  frame of the first video for more natural transitions.
+
+Solution:
+  - Added LongAudioMode enum with two values:
+    * DUPLICATE_REVERSE (original behavior)
+    * DOUBLE_GENERATION (new feature)
+  - Added UI dropdown to select mode
+  - Modified MuxWorker to handle both modes
+  - Implemented smart duration selection (6s or 10s)
+
+Implementation Details:
+  - When audio > video + 1s AND double generation enabled:
+    1. Extract last frame from first video (extract_last_frame)
+    2. Calculate remaining duration needed
+    3. Choose 6s generation if remaining ≤ 6s, else 10s
+    4. Generate second video from last frame via Replicate
+    5. Concatenate both videos (concatenate_videos)
+    6. Use concatenated video for muxing
+  
+  - New FFmpeg functions added:
+    * extract_last_frame(video_path, output_image_path)
+    * concatenate_videos(video_paths, output_path)
+    * _concatenate_with_reencode() (fallback)
+
+Cost Optimization:
+  - 6s generation cheaper than 10s
+  - Smart selection reduces unnecessary costs
+  - Example: If remaining = 5s, use 6s gen (not 10s)
+
+Files Modified:
+  - app/core/models.py: Added LongAudioMode enum
+  - app/core/ffmpeg_mux.py: Added new functions
+  - app/core/scheduler.py: Updated MuxWorker logic
+  - app/ui/main_window.py: Added UI controls
+
+
+---------------------------------------------------------------------------
+Feature 2: PROJECT SAVE/LOAD (January 5, 2026)
+---------------------------------------------------------------------------
+Problem:
+  Users needed to save their configurations for different projects and
+  quickly switch between them.
+
+Solution:
+  - Implemented project save/load with .bvb file format
+  - JSON format for human readability
+  - Save/Load buttons in Run Controls section
+  - Serialization in JobConfig.to_dict()
+
+Files Modified:
+  - app/core/models.py: Added to_dict() methods
+  - app/ui/main_window.py: Added _save_project, _load_project
+
+
+---------------------------------------------------------------------------
+Feature 3: ZOOM FUNCTIONALITY (January 5, 2026)
+---------------------------------------------------------------------------
+Problem:
+  UI not accessible on small displays (e.g., MacBook 13")
+
+Solution:
+  - Added +/- zoom buttons
+  - Zoom range: 0.7x to 1.2x
+  - Scales entire interface dynamically
+  - Persists current zoom level in label
+
+Implementation:
+  - zoom_factor attribute (default 1.0)
+  - _apply_zoom() method applies scaling via stylesheet
+  - Updates font sizes, widget dimensions
+
+Files Modified:
+  - app/ui/main_window.py: Added zoom controls and logic
+
+
+---------------------------------------------------------------------------
+Feature 4: SIMPLE OUTPUT MODE (January 5, 2026)
+---------------------------------------------------------------------------
+Problem:
+  Default timestamped subfolder structure too complex for some users.
+  Users wanted single flat folder with only final videos.
+
+Solution:
+  - Added "Simple output" checkbox
+  - When enabled:
+    * Final videos saved directly to output folder
+    * Intermediate files in _temp_ subfolder
+    * Logs in _logs subfolder
+  - When disabled (default):
+    * Timestamped subfolders (original behavior)
+
+Files Modified:
+  - app/core/models.py: Added simple_output field
+  - app/core/file_utils.py: Modified get_output_paths()
+  - app/ui/main_window.py: Added checkbox
+
+
+---------------------------------------------------------------------------
+Feature 5: COLLAPSIBLE SECTIONS (January 5, 2026)
+---------------------------------------------------------------------------
+Problem:
+  Too many controls visible at once, overwhelming on small screens.
+
+Solution:
+  - Implemented CollapsibleSection widget
+  - Made Audio Settings and Output Settings collapsible
+  - Advanced section was already collapsible
+
+Files Modified:
+  - app/ui/widgets.py: Added CollapsibleSection class
+  - app/ui/main_window.py: Wrapped sections in CollapsibleSection
+
+
+---------------------------------------------------------------------------
+Feature 6: SCROLLABLE INTERFACE (January 5, 2026)
+---------------------------------------------------------------------------
+Problem:
+  Even with collapsible sections, some content cut off on small displays.
+
+Solution:
+  - Wrapped entire main layout in QScrollArea
+  - Reduced minimum window size to 900x700
+  - Compact spacing and margins
+
+Files Modified:
+  - app/ui/main_window.py: Added QScrollArea wrapper
+
+
+---------------------------------------------------------------------------
+Bug Fix 1: VIDEO GENERATION DURATION TYPE ERROR
+---------------------------------------------------------------------------
+Error:
+  "Invalid type. Expected: integer, given: string"
+
+Cause:
+  Passing duration as string "10" instead of integer 10
+
+Fix:
+  - Changed default parameter type in generate_video()
+  - Updated scheduler to pass integer directly
+
+Files Modified:
+  - app/core/replicate_client.py: duration: int = 10
+  - app/core/scheduler.py: Pass config.video_length_seconds directly
+
+
+---------------------------------------------------------------------------
+Bug Fix 2: VIDEO NOT USING FIRST FRAME IMAGE
+---------------------------------------------------------------------------
+Error:
+  Videos generated only from text prompt, not using expanded image.
+
+Cause:
+  1. Wrong parameter name ("image" instead of "first_frame_image")
+  2. Not using Data URI format
+
+Fix:
+  - Changed parameter name to "first_frame_image"
+  - Implemented Data URI encoding (base64)
+  - Added resolution and prompt_optimizer parameters
+
+Files Modified:
+  - app/core/replicate_client.py: Complete rewrite of generate_video()
+
+
+---------------------------------------------------------------------------
+Bug Fix 3: UI LAYOUT ISSUES
+---------------------------------------------------------------------------
+Error:
+  Controls hidden, cut off, or overlapping.
+
+Fixes:
+  1. Increased minimum window size
+  2. Added spacing and margins
+  3. Set minimum heights for group boxes
+  4. Implemented scrollable interface
+  5. Reduced font sizes and compact layout
+
+Files Modified:
+  - app/ui/main_window.py: Multiple iterations of layout improvements
+
+
+===============================================================================
+14. DEPENDENCIES & SETUP
+===============================================================================
+
+REQUIREMENTS:
+-------------
+File: requirements.txt
+
+PySide6>=6.6.0
+  - Qt framework for Python
+  - Provides GUI components
+  - Signal/slot system
+  - Threading support
+
+replicate>=0.25.0
+  - Official Replicate Python SDK
+  - API client for predictions
+  - Handles authentication and polling
+
+Pillow>=10.0.0
+  - Python Imaging Library
+  - Image reading and conversion
+  - Format detection
+
+pillow-heif>=0.15.0
+  - HEIF/HEIC image support
+  - Decode iPhone images
+  - Optional but recommended
+
+requests>=2.31.0
+  - HTTP library
+  - File downloading
+  - Used by ReplicateClient
+
+
+SYSTEM REQUIREMENTS:
+--------------------
+- macOS 11.0 or later
+- Python 3.11 or later
+- FFmpeg installed (brew install ffmpeg)
+- 2GB+ RAM (for video processing)
+- Internet connection (for Replicate API)
+- Replicate account and API token
+
+
+INSTALLATION:
+-------------
+1. Clone repository:
+   git clone https://github.com/ddwyer77/it-does-videos.git
+   cd it-does-videos
+
+2. Create virtual environment:
+   python3.11 -m venv .venv
+   source .venv/bin/activate
+
+3. Install dependencies:
+   pip install -r requirements.txt
+
+4. Install FFmpeg:
+   brew install ffmpeg
+
+5. Verify installation:
+   python scripts/verify_install.py
+
+6. Run application:
+   python -m app
+
+
+OPTIONAL:
+---------
+- PyInstaller (for packaging standalone app)
+- py2app (alternative packaging for macOS)
+
+
+===============================================================================
+15. CONFIGURATION & SECURITY
+===============================================================================
+
+CONFIGURATION FILES:
+--------------------
+Location: ~/.batch_video_builder/
+
+config.json:
+  {
+    "replicate_token": "r8_xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+
+Permissions: 0600 (read/write for owner only)
+Created: Automatically on first token save
+Security: Not committed to git
+
+
+API TOKEN HANDLING:
+-------------------
+Storage:
+  - Saved to config.json on "Test Token" success
+  - Loaded automatically on app start
+  - Not stored in project files (.bvb)
+
+Security Measures:
+  - File permissions restricted (chmod 600)
+  - Not logged or displayed after entry
+  - QLineEdit uses QLineEdit.Password mode (hidden)
+
+Best Practices:
+  - Never commit tokens to git
+  - Rotate tokens periodically
+  - Use separate tokens for different environments
+
+
+PROJECT FILES (.bvb):
+---------------------
+Location: User-specified (via Save Project dialog)
+Format: JSON
+Contains: All settings EXCEPT API token
+Security: No sensitive data, safe to share
+
+
+OUTPUT FOLDERS:
+---------------
+Default Structure (timestamped):
+  output/
+    <timestamp>/
+      expanded_images/
+      raw_videos/
+      final_videos/
+      run_logs/
+
+Simple Structure:
+  output/
+    <final_videos>
+    _temp_/
+      expanded_images/
+      raw_videos/
+    _logs/
+
+
+GITIGNORE:
+----------
+The repository includes .gitignore for:
+  - __pycache__/
+  - *.pyc
+  - .DS_Store
+  - .venv/
+  - venv/
+  - *.egg-info/
+  - dist/
+  - build/
+  - *.spec
+  - .batch_video_builder/
+
+
+===============================================================================
+16. KNOWN LIMITATIONS & FUTURE EXTENSIBILITY
+===============================================================================
+
+CURRENT LIMITATIONS:
+--------------------
+1. FIXED MODELS
+   - MVP locked to bria/expand-image and minimax/hailuo-2.3
+   - Model selection dropdowns disabled
+   - Future: Enable ModelSpec-based selection
+
+2. FIXED PARAMETERS
+   - Aspect ratio locked to 9:16
+   - Video length locked to 10 seconds
+   - Future: Allow user customization
+
+3. NO AUTO-RETRY
+   - Auto-retry checkbox present but not implemented
+   - Only manual retry available
+   - Future: Implement automatic retry with backoff
+
+4. NO PROGRESS DETAILS
+   - Replicate predictions don't expose progress percentage
+   - Can only show "Running" status
+   - Future: Estimate progress based on typical duration
+
+5. NO RESUME CAPABILITY
+   - If app crashes, job must restart
+   - Future: Save job manifest JSON, implement resume
+
+6. NO BATCH EDITING
+   - Can't edit individual items in queue
+   - Can't remove specific items
+   - Future: Right-click context menu on items
+
+7. SIMPLE COST ESTIMATION
+   - Video cost unknown (time-based billing)
+   - Manual override required for estimates
+   - Future: Track actual costs from past runs
+
+8. NO CUSTOM AUDIO PER VIDEO
+   - All videos use same prompt
+   - Audio assignment is automatic
+   - Future: CSV/spreadsheet for per-item config
+
+9. NO VIDEO PREVIEW
+   - Can't preview videos in app
+   - Must open in external player
+   - Future: Embedded video player
+
+10. MACOS ONLY
+    - Currently designed for macOS
+    - Future: Cross-platform support (Windows, Linux)
+
+
+EXTENSIBILITY ARCHITECTURE:
+---------------------------
+The application is designed for easy extension:
+
+1. ADDING NEW MODELS
+   Step 1: Define ModelSpec in models.py
+     NEW_MODEL = ModelSpec(
+       name="New Model",
+       slug="owner/new-model",
+       stage="expand" or "video",
+       default_params={"param": "value"}
+     )
+   
+   Step 2: Update ReplicateClient to handle new model
+     - Add new method or generalize existing methods
+     - Handle model-specific parameters
+   
+   Step 3: Update UI to show model in dropdown
+     - Populate dropdown from ModelSpec list
+     - Store selection in JobConfig
+   
+   Step 4: Update workers to use selected model
+     - Pass model slug to ReplicateClient
+     - Handle model-specific outputs
+
+2. ADDING NEW STAGES
+   Step 1: Define new JobStatus fields in JobItem
+     new_stage_status: JobStatus = JobStatus.QUEUED
+     new_stage_error: Optional[str] = None
+   
+   Step 2: Create new Worker class (QRunnable)
+     class NewStageWorker(QRunnable):
+       def run(self):
+         # Implement stage logic
+         # Emit signals for progress and completion
+   
+   Step 3: Update BatchScheduler
+     - Add new pool: self.new_stage_pool = QThreadPool()
+     - Add enqueue method: _enqueue_new_stage()
+     - Add completion handler: _on_new_stage_completed()
+     - Connect to next stage in pipeline
+   
+   Step 4: Update UI
+     - Add new column to progress table
+     - Add new counter to progress section
+
+3. ADDING NEW EXPORT FORMATS
+   Step 1: Create new export function in file_utils.py
+   Step 2: Add "Export" button to UI
+   Step 3: Call export function with job items
+
+4. ADDING CUSTOM FFMPEG OPERATIONS
+   Step 1: Implement new function in ffmpeg_mux.py
+   Step 2: Add UI control for enabling/configuring
+   Step 3: Update MuxWorker to call new function
+
+
+FUTURE FEATURES (PLANNED):
+---------------------------
+- Multi-model support (user-selectable)
+- Customizable aspect ratios
+- Customizable video durations
+- Automatic retry with exponential backoff
+- Job manifest save/resume
+- Batch item editing (remove, reorder, edit)
+- CSV import for per-item configuration
+- In-app video preview
+- Cost tracking and reporting
+- Multiple output formats (GIF, WebM)
+- Watermark overlay
+- Trim/crop video options
+- Advanced audio mixing
+- Batch templates
+- Cloud storage integration (S3, GCS)
+- API usage dashboard
+- Cross-platform support (Windows, Linux)
+
+
+===============================================================================
+17. TROUBLESHOOTING
+===============================================================================
+
+PROBLEM: "FFmpeg not found"
+----------------------------
+Symptoms:
+  - Error message on app launch
+  - Mux stage fails with "ffmpeg not found"
+
+Solutions:
+  1. Install FFmpeg:
+     brew install ffmpeg
+  
+  2. Verify installation:
+     which ffmpeg
+     Should output: /opt/homebrew/bin/ffmpeg (Apple Silicon)
+                or: /usr/local/bin/ffmpeg (Intel)
+  
+  3. Add to PATH if needed:
+     export PATH="/opt/homebrew/bin:$PATH"  # Add to ~/.zshrc
+
+
+PROBLEM: "Replicate API error: Authentication failed"
+------------------------------------------------------
+Symptoms:
+  - "Test Token" fails
+  - Expand stage fails immediately
+
+Solutions:
+  1. Verify token is correct:
+     - Log into replicate.com
+     - Go to Account Settings → API Tokens
+     - Copy token exactly (starts with "r8_")
+  
+  2. Check token permissions:
+     - Token must have "read" and "write" permissions
+  
+  3. Re-enter token in UI:
+     - Paste token in field
+     - Click "Test Token"
+     - Should show "Token is valid!"
+
+
+PROBLEM: Video generation doesn't use first frame
+--------------------------------------------------
+Symptoms:
+  - Videos generated but don't start with expanded image
+  - Videos appear to be generated only from text prompt
+
+Solution:
+  - This was a bug in earlier versions
+  - Ensure you have latest code (uses "first_frame_image" parameter)
+  - Check replicate_client.py uses Data URI encoding
+  - Update to latest version from GitHub
+
+
+PROBLEM: "Invalid type. Expected: integer, given: string"
+----------------------------------------------------------
+Symptoms:
+  - Video generation fails with type error
+  - Error mentions "input.duration"
+
+Solution:
+  - This was a bug in earlier versions
+  - Ensure generate_video() passes duration as int, not string
+  - Update to latest version from GitHub
+
+
+PROBLEM: UI elements hidden or cut off
+---------------------------------------
+Symptoms:
+  - Can't see buttons or controls
+  - Window too small for content
+  - Scrollbar doesn't appear
+
+Solutions:
+  1. Use Zoom feature:
+     - Click "-" button to zoom out
+     - Try 0.8x or 0.7x zoom
+  
+  2. Collapse sections:
+     - Click "Audio Settings" header to collapse
+     - Click "Output Settings" header to collapse
+     - Click "Advanced" header to collapse
+  
+  3. Increase window size:
+     - Drag window corners to resize
+     - Maximum screen real estate
+  
+  4. Use scroll wheel:
+     - Scroll down to see hidden content
+
+
+PROBLEM: App crashes or freezes
+--------------------------------
+Symptoms:
+  - App becomes unresponsive
+  - Spinning beach ball (macOS)
+  - No log output
+
+Solutions:
+  1. Check logs:
+     - Look in output/run_logs/ for error messages
+  
+  2. Reduce concurrency:
+     - Lower expand_concurrency to 1
+     - Lower video_concurrency to 1
+     - Lower mux_concurrency to 1
+  
+  3. Check system resources:
+     - Open Activity Monitor
+     - Check RAM usage (need 2GB+ free)
+     - Check CPU usage
+  
+  4. Restart app:
+     - Force quit if needed (Cmd+Opt+Esc)
+     - Re-launch
+     - Try smaller batch
+
+
+PROBLEM: "Permission denied" errors
+------------------------------------
+Symptoms:
+  - Can't write to output folder
+  - Config file errors
+
+Solutions:
+  1. Check folder permissions:
+     ls -la /path/to/output
+     Should be writable by current user
+  
+  2. Choose different output folder:
+     - Use folder in your home directory
+     - Avoid system folders
+  
+  3. Fix config permissions:
+     chmod 600 ~/.batch_video_builder/config.json
+
+
+PROBLEM: Slow processing
+-------------------------
+Symptoms:
+  - Videos take very long to generate
+  - Progress bar barely moves
+
+Solutions:
+  1. This is normal:
+     - Image expansion: ~10 seconds per image
+     - Video generation: ~30-120 seconds per video
+     - Muxing: ~5 seconds per video
+  
+  2. Increase concurrency:
+     - Expand: Try 3-4 concurrent
+     - Video: Keep at 1 (expensive API)
+     - Mux: Try 3-4 concurrent
+  
+  3. Check internet connection:
+     - API calls require fast, stable connection
+     - Upload speed important for image submission
+
+
+PROBLEM: Videos have no audio
+------------------------------
+Symptoms:
+  - Final videos exist but silent
+  - Mux stage shows "Done"
+
+Solutions:
+  1. Check audio folder was selected:
+     - Should show "X audios found"
+     - If 0 audios, mux stage will skip
+  
+  2. Verify audio files are valid:
+     - Try playing audios in media player
+     - Check supported formats: mp3, wav, m4a, aac, flac
+  
+  3. Check mux logs:
+     - Look for FFmpeg errors in log panel
+     - May indicate audio codec issues
+
+
+PROBLEM: Can't load project file
+---------------------------------
+Symptoms:
+  - "Load Project" fails
+  - Error message when opening .bvb file
+
+Solutions:
+  1. Verify file is valid JSON:
+     - Open in text editor
+     - Check for syntax errors
+  
+  2. Check file paths in project:
+     - Paths may be invalid if folders moved
+     - Manually edit .bvb file if needed
+  
+  3. Check file extension:
+     - Must be .bvb
+     - Rename if needed
+
+
+===============================================================================
+18. CODE EXAMPLES & KEY IMPLEMENTATIONS
+===============================================================================
+
+---------------------------------------------------------------------------
+Example 1: Creating and Running a Batch Job
+---------------------------------------------------------------------------
+
+from pathlib import Path
+from app.core.models import JobConfig, AudioMode, AudioLengthBehavior
+from app.core.file_utils import scan_images, scan_audios, assign_audios
+from app.core.scheduler import BatchScheduler
+from app.core.replicate_client import ReplicateClient
+from app.core.logger import DualLogger
+
+# Setup
+config = JobConfig(
+    images_folder=Path("/path/to/images"),
+    audios_folder=Path("/path/to/audios"),
+    output_folder=Path("/path/to/output"),
+    replicate_token="r8_your_token_here",
+    prompt="A beautiful cinematic scene",
+    audio_mode=AudioMode.RANDOM_ONE_TO_ONE,
+    audio_length_behavior=AudioLengthBehavior.LOOP_AUDIO,
+    expand_concurrency=2,
+    video_concurrency=1,
+    mux_concurrency=2
+)
+
+# Scan files
+images = scan_images(config.images_folder)
+audios = scan_audios(config.audios_folder)
+
+# Create job items
+from app.core.models import JobItem
+items = [JobItem(image_path=img) for img in images]
+
+# Assign audios
+assign_audios(items, audios, config.audio_mode)
+
+# Setup logger
+logger = DualLogger(log_dir=Path("/path/to/output/logs"))
+
+# Create scheduler
+scheduler = BatchScheduler()
+
+# Connect signals (in Qt app)
+scheduler.job_completed.connect(on_job_done)
+scheduler.item_status_changed.connect(on_item_update)
+
+# Run batch
+client = ReplicateClient(config.replicate_token)
+scheduler.run_batch(items, config, client, logger)
+
+
+---------------------------------------------------------------------------
+Example 2: Expanding a Single Image
+---------------------------------------------------------------------------
+
+from pathlib import Path
+from app.core.replicate_client import ReplicateClient
+
+# Initialize client
+client = ReplicateClient(api_token="r8_your_token_here")
+
+# Expand image
+success, output_url, pred_id, metadata = client.expand_image(
+    image_path=Path("/path/to/image.jpg"),
+    target_aspect="9:16"
+)
+
+if success:
+    print(f"Expanded image URL: {output_url}")
+    print(f"Prediction ID: {pred_id}")
+    print(f"Processing time: {metadata['predict_time']}s")
+    
+    # Download
+    client.download_file(output_url, Path("/path/to/output.png"))
+else:
+    print(f"Error: {metadata['error']}")
+
+
+---------------------------------------------------------------------------
+Example 3: Generating a Video
+---------------------------------------------------------------------------
+
+from pathlib import Path
+from app.core.replicate_client import ReplicateClient
+
+# Initialize client
+client = ReplicateClient(api_token="r8_your_token_here")
+
+# Generate video
+success, output_url, pred_id, metadata = client.generate_video(
+    image_path=Path("/path/to/expanded.png"),
+    prompt="A beautiful cinematic scene with gentle motion",
+    duration=10
+)
+
+if success:
+    print(f"Video URL: {output_url}")
+    print(f"Processing time: {metadata['predict_time']}s")
+    
+    # Download
+    client.download_file(output_url, Path("/path/to/video.mp4"))
+else:
+    print(f"Error: {metadata['error']}")
+
+
+---------------------------------------------------------------------------
+Example 4: Muxing Audio onto Video
+---------------------------------------------------------------------------
+
+from pathlib import Path
+from app.core.ffmpeg_mux import mux_audio_to_video
+
+# Simple mux
+success, error = mux_audio_to_video(
+    video_path=Path("/path/to/video.mp4"),
+    audio_path=Path("/path/to/audio.mp3"),
+    output_path=Path("/path/to/output.mp4"),
+    loop_audio=True,
+    trim_video=False,
+    loop_video_for_long_audio=False
+)
+
+if success:
+    print("Mux complete!")
+else:
+    print(f"Error: {error}")
+
+
+---------------------------------------------------------------------------
+Example 5: Creating a Custom Worker
+---------------------------------------------------------------------------
+
+from PySide6.QtCore import QRunnable, Signal, QObject
+
+class WorkerSignals(QObject):
+    finished = Signal(bool, str)  # (success, error_msg)
+    progress = Signal(str)  # (message)
+
+class CustomWorker(QRunnable):
+    def __init__(self, data):
+        super().__init__()
+        self.data = data
+        self.signals = WorkerSignals()
+    
+    def run(self):
+        try:
+            self.signals.progress.emit("Starting...")
+            
+            # Do work here
+            result = self.process_data(self.data)
+            
+            self.signals.progress.emit("Done!")
+            self.signals.finished.emit(True, "")
+            
+        except Exception as e:
+            self.signals.finished.emit(False, str(e))
+    
+    def process_data(self, data):
+        # Your processing logic
+        pass
+
+# Usage in UI
+from PySide6.QtCore import QThreadPool
+
+worker = CustomWorker(my_data)
+worker.signals.finished.connect(self.on_worker_done)
+worker.signals.progress.connect(self.on_worker_progress)
+
+QThreadPool.globalInstance().start(worker)
+
+
+---------------------------------------------------------------------------
+Example 6: Double Generation Logic (MuxWorker excerpt)
+---------------------------------------------------------------------------
+
+# Check if we need double generation
+if (self.config.loop_video_for_long_audio and 
+    self.config.long_audio_mode == LongAudioMode.DOUBLE_GENERATION):
+    
+    audio_duration = get_media_duration(self.item.assigned_audio_path)
+    video_duration = get_media_duration(self.item.raw_video_path)
+    
+    if audio_duration > video_duration + 1:
+        # Calculate remaining duration
+        remaining = audio_duration - video_duration
+        
+        # Choose optimal duration (6s or 10s)
+        second_duration = 6 if remaining <= 6 else 10
+        
+        # Extract last frame
+        last_frame_path = self.raw_videos_dir / f"{base_name}__lastframe.png"
+        success, error = extract_last_frame(
+            self.item.raw_video_path,
+            last_frame_path
+        )
+        
+        if not success:
+            self.logger.error(f"Failed to extract frame: {error}")
+            return
+        
+        # Generate second video
+        success, video_url, pred_id, metadata = self.client.generate_video(
+            last_frame_path,
+            self.config.prompt,
+            duration=second_duration
+        )
+        
+        if not success:
+            self.logger.error(f"Second video failed: {metadata['error']}")
+            return
+        
+        # Download second video
+        second_video_path = self.raw_videos_dir / f"{base_name}__second.mp4"
+        self.client.download_file(video_url, second_video_path)
+        
+        # Concatenate videos
+        concatenated_path = self.raw_videos_dir / f"{base_name}__concat.mp4"
+        success, error = concatenate_videos(
+            [self.item.raw_video_path, second_video_path],
+            concatenated_path
+        )
+        
+        if not success:
+            self.logger.error(f"Concatenation failed: {error}")
+            return
+        
+        # Use concatenated video for muxing
+        video_to_mux = concatenated_path
+
+
+---------------------------------------------------------------------------
+Example 7: Project Save/Load (UI excerpt)
+---------------------------------------------------------------------------
+
+def _save_project(self):
+    """Save project settings to .bvb file."""
+    file_path, _ = QFileDialog.getSaveFileName(
+        self,
+        "Save Project",
+        str(Path.home()),
+        "Batch Video Builder (*.bvb)"
+    )
+    
+    if not file_path:
+        return
+    
+    # Ensure .bvb extension
+    if not file_path.endswith('.bvb'):
+        file_path += '.bvb'
+    
+    # Collect settings
+    settings = {
+        'images_folder': self.images_folder_selector.path,
+        'audios_folder': self.audios_folder_selector.path,
+        'output_folder': self.output_folder_selector.path,
+        'prompt': self.prompt_edit.toPlainText(),
+        'audio_mode': self.audio_mode_button_group.checkedButton().text(),
+        'audio_behavior': self.audio_behavior_combo.currentData().value,
+        'loop_video_for_long_audio': self.loop_video_checkbox.isChecked(),
+        'long_audio_mode': self.long_audio_combo.currentData().value,
+        'simple_output': self.simple_output_checkbox.isChecked(),
+        'expand_concurrency': self.expand_concurrency_slider.value(),
+        'video_concurrency': self.video_concurrency_slider.value(),
+        'mux_concurrency': self.mux_concurrency_slider.value(),
+        'video_cost_override': self.video_cost_override_input.text()
+    }
+    
+    # Write JSON
+    import json
+    with open(file_path, 'w') as f:
+        json.dump(settings, f, indent=2)
+    
+    QMessageBox.information(self, "Success", "Project saved!")
+
+
+def _load_project(self):
+    """Load project settings from .bvb file."""
+    file_path, _ = QFileDialog.getOpenFileName(
+        self,
+        "Load Project",
+        str(Path.home()),
+        "Batch Video Builder (*.bvb)"
+    )
+    
+    if not file_path:
+        return
+    
+    # Read JSON
+    import json
+    with open(file_path, 'r') as f:
+        settings = json.load(f)
+    
+    # Restore UI state
+    self.images_folder_selector.set_path(settings['images_folder'])
+    self.audios_folder_selector.set_path(settings['audios_folder'])
+    self.output_folder_selector.set_path(settings['output_folder'])
+    self.prompt_edit.setPlainText(settings['prompt'])
+    
+    # Restore checkboxes
+    self.loop_video_checkbox.setChecked(
+        settings.get('loop_video_for_long_audio', False)
+    )
+    self.simple_output_checkbox.setChecked(
+        settings.get('simple_output', False)
+    )
+    
+    # Restore combos and sliders
+    # ... (see full implementation in main_window.py)
+    
+    QMessageBox.information(self, "Success", "Project loaded!")
+
+
+===============================================================================
+END OF DOCUMENTATION
+===============================================================================
+
+This document provides comprehensive information about the Batch Video Builder
+application. For the latest updates, please refer to the GitHub repository:
+
+  https://github.com/ddwyer77/it-does-videos
+
+For questions or issues, please open a GitHub issue or contact the development
+team.
+
+Generated: January 5, 2026 at 21:06:30
+Version: 1.0.0
+

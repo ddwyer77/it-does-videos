@@ -20,7 +20,7 @@ class AppMainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         
-        self.setWindowTitle("Batch Video Builder (Replicate)")
+        self.setWindowTitle("Dan's Video Thing")
         self.setMinimumSize(1000, 750)
         self.resize(1100, 850)
         

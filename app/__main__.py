@@ -10,8 +10,8 @@ def main():
     app = QApplication(sys.argv)
     
     # Set application metadata
-    app.setApplicationName("Batch Video Builder")
-    app.setOrganizationName("BatchVideoBuilder")
+    app.setApplicationName("Dan's Video Thing")
+    app.setOrganizationName("DansVideoThing")
     
     # Create and show main window
     window = AppMainWindow()

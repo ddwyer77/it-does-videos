@@ -127,18 +127,23 @@ class LyricsPage(QWidget):
         info_label.setStyleSheet("font-size: 11px; color: #666;")
         step1_layout.addWidget(info_label)
         
+        # Primary button (green, matches Step 2 styling exactly)
         self.generate_draft_btn = QPushButton("Step 1: Generate Draft Lyrics")
         self.generate_draft_btn.setEnabled(False)
         self.generate_draft_btn.setMinimumHeight(40)
-        self.generate_draft_btn.setStyleSheet("font-size: 13px; font-weight: bold;")
+        self.generate_draft_btn.setStyleSheet("font-size: 13px; font-weight: bold; background-color: #4CAF50; color: white;")
         self.generate_draft_btn.clicked.connect(self._on_generate_draft)
         step1_layout.addWidget(self.generate_draft_btn)
         
-        # Regenerate Draft button (retry action for Step 1)
+        # Regenerate Draft button (secondary action: small, left-aligned)
+        regenerate_row = QHBoxLayout()
         self.regenerate_btn = QPushButton("Regenerate Draft")
         self.regenerate_btn.setEnabled(False)
+        self.regenerate_btn.setMaximumWidth(260)
         self.regenerate_btn.clicked.connect(self._on_regenerate_draft)
-        step1_layout.addWidget(self.regenerate_btn)
+        regenerate_row.addWidget(self.regenerate_btn, alignment=Qt.AlignLeft)
+        regenerate_row.addStretch(1)
+        step1_layout.addLayout(regenerate_row)
         
         scroll_layout.addLayout(step1_layout)
         
@@ -174,6 +179,7 @@ class LyricsPage(QWidget):
         info_label2.setStyleSheet("font-size: 11px; color: #666;")
         step2_layout.addWidget(info_label2)
         
+        # Primary button (green, matches Step 1 styling exactly)
         self.approve_render_btn = QPushButton("Step 2: Approve Lyrics & Render")
         self.approve_render_btn.setEnabled(False)
         self.approve_render_btn.setMinimumHeight(40)
@@ -181,11 +187,18 @@ class LyricsPage(QWidget):
         self.approve_render_btn.clicked.connect(self._on_approve_and_render)
         step2_layout.addWidget(self.approve_render_btn)
         
-        # Retry Render button (retry action for Step 2)
+        # Add vertical spacing
+        step2_layout.addSpacing(4)
+        
+        # Retry Render button (secondary action: small, left-aligned)
+        retry_row = QHBoxLayout()
         self.retry_render_btn = QPushButton("Retry Render")
         self.retry_render_btn.setEnabled(False)
+        self.retry_render_btn.setMaximumWidth(260)
         self.retry_render_btn.clicked.connect(self._on_retry_render)
-        step2_layout.addWidget(self.retry_render_btn)
+        retry_row.addWidget(self.retry_render_btn, alignment=Qt.AlignLeft)
+        retry_row.addStretch(1)
+        step2_layout.addLayout(retry_row)
         
         scroll_layout.addLayout(step2_layout)
         

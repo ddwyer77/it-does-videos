@@ -1,0 +1,2117 @@
+================================================================================
+COMPLETE APP DOCUMENTATION - "It Does Videos"
+Batch Video Builder with AI-Powered Lyrics Video Generator
+Generated: January 11, 2026
+Version: 2.0 (Post-Lyrics Overhaul)
+================================================================================
+
+TABLE OF CONTENTS
+=================
+1. APPLICATION OVERVIEW
+2. ARCHITECTURE & DESIGN PATTERNS
+3. DEPENDENCIES & REQUIREMENTS
+4. COMPLETE FILE STRUCTURE
+5. CORE MODULES DETAILED
+6. UI IMPLEMENTATION DETAILED
+7. SINGLE MODE (Image Expansion)
+8. BATCH MODE (Bulk Processing)
+9. LYRICS MODE (2-Step Workflow) - DETAILED
+10. SETTINGS & CONFIGURATION
+11. REPLICATE API INTEGRATION
+12. FFMPEG INTEGRATION
+13. DATA MODELS & SCHEMAS
+14. PROJECT FOLDER STRUCTURES
+15. RENDERING PIPELINES
+16. ERROR HANDLING & LOGGING
+17. ONE-SHOT BUILD INSTRUCTIONS
+
+================================================================================
+1. APPLICATION OVERVIEW
+================================================================================
+
+NAME: It Does Videos
+TYPE: macOS Desktop Application (PySide6/Qt)
+PURPOSE: AI-powered video creation tool with three modes:
+  - Single: Expand images and create videos with AI prompts
+  - Batch: Process multiple images in parallel
+  - Lyrics: Generate karaoke-style lyric videos with word-level timing
+
+KEY FEATURES:
+- Modern Qt-based GUI with tabbed interface
+- Replicate API integration for AI models (Flux, Demucs, Whisper, Force-Align)
+- FFmpeg integration for video processing
+- Project-based workflow with artifact storage
+- Real-time progress tracking and logging
+- Video preview with playback controls
+- Preset management for prompts
+- Advanced karaoke subtitle generation with ASS format
+
+TARGET PLATFORM: macOS (Darwin)
+PYTHON VERSION: 3.9+
+GUI FRAMEWORK: PySide6 (Qt for Python)
+
+================================================================================
+2. ARCHITECTURE & DESIGN PATTERNS
+================================================================================
+
+ARCHITECTURAL PATTERN: Model-View-Controller (MVC) + Worker Pattern
+
+CORE DESIGN PRINCIPLES:
+1. Separation of Concerns:
+   - UI (View): app/ui/ - All visual components
+   - Logic (Controller): app/core/*_controller.py - Business logic
+   - Data (Model): app/core/models.py, lyrics_models.py - Data structures
+
+2. Asynchronous Task Processing:
+   - Heavy tasks (API calls, FFmpeg) run in QRunnable workers
+   - QThreadPool manages concurrent execution
+   - Signal/Slot pattern for UI updates (thread-safe)
+
+3. Settings Persistence:
+   - Centralized SettingsStore using dataclasses
+   - JSON file storage at ~/.batch_video_builder/config.json
+   - Separate settings for each mode (single, batch, lyrics)
+
+4. Project-Based Workflow:
+   - Each job creates a timestamped project folder
+   - Standardized directory structure for artifacts
+   - Enables resuming, re-rendering, and artifact inspection
+
+5. Modular Core:
+   - lyrics_* modules are self-contained
+   - ReplicateClient wraps all API interactions
+   - FFmpeg operations isolated in utility modules
+
+THREADING MODEL:
+- Main Thread: UI event loop (Qt)
+- Worker Threads: Background tasks via QThreadPool.globalInstance()
+- Communication: Qt Signals/Slots (thread-safe)
+
+SIGNAL/SLOT PATTERN:
+Controllers emit signals:
+  - stage_started(stage_name: str)
+  - stage_progress(stage_name: str, progress: int, message: str)
+  - stage_completed(stage_name: str, outputs: dict)
+  - stage_failed(stage_name: str, error: str)
+  - log(message: str)
+
+UI connects to these signals for updates.
+
+================================================================================
+3. DEPENDENCIES & REQUIREMENTS
+================================================================================
+
+PYTHON DEPENDENCIES (requirements.txt):
+```
+PySide6>=6.6.0          # Qt for Python - GUI framework
+replicate>=0.25.0       # Replicate API client
+Pillow>=10.0.0          # Image processing
+pillow-heif>=0.15.0     # HEIF/HEIC image support
+requests>=2.31.0        # HTTP requests
+```
+
+SYSTEM DEPENDENCIES:
+- FFmpeg 7.0+ (required, checked at startup)
+  - Used for: video encoding, silence detection, audio processing
+  - Must be in PATH or at /opt/homebrew/bin/ffmpeg (macOS)
+
+REPLICATE API MODELS USED:
+1. black-forest-labs/flux-1.1-pro (Single/Batch image expansion)
+2. ryan5453/demucs:5a7041cc9b82e5a558fea6b3d7b12dea89625e89da33f0447bd727c2d0ab9e77 (vocal separation)
+3. openai/whisper:4d50797290df275329f202e48c76360b3f22b08d28c196cbc54600319435f8d2 (transcription)
+4. cureau/force-align-wordstamps:44dedb84066ba1e00761f45c1003c5c19ed3b12ae9d42c1c1883ca4c016ffa85 (word-level alignment)
+
+OPERATING SYSTEM:
+- Primary: macOS (tested on macOS 14+)
+- Shell: zsh (default macOS shell)
+
+================================================================================
+4. COMPLETE FILE STRUCTURE
+================================================================================
+
+it-does-videos/
+├── app/
+│   ├── __init__.py
+│   ├── __main__.py                    # Entry point: python -m app
+│   │
+│   ├── core/                          # Business logic & controllers
+│   │   ├── __init__.py
+│   │   ├── models.py                  # Single/Batch data models
+│   │   ├── settings_store.py          # Centralized settings (all modes)
+│   │   ├── replicate_client.py        # Replicate API wrapper
+│   │   ├── single_controller.py       # Single mode controller
+│   │   ├── scheduler.py               # Batch processing scheduler
+│   │   ├── presets_store.py           # Prompt preset management
+│   │   ├── logger.py                  # DualLogger (file + UI)
+│   │   ├── file_utils.py              # File operations
+│   │   ├── cost.py                    # Cost tracking
+│   │   ├── ffmpeg_mux.py              # FFmpeg audio muxing
+│   │   │
+│   │   ├── lyrics_controller.py       # Lyrics mode controller (main)
+│   │   ├── lyrics_models.py           # Lyrics data models
+│   │   ├── lyrics_guidance.py         # Guidance text processing & alignment
+│   │   ├── lyrics_transcript.py       # Whisper output normalization
+│   │   ├── lyrics_silence.py          # FFmpeg silence detection & phrase breaking
+│   │   ├── lyrics_text_normalize.py   # Contraction merging, punctuation
+│   │   ├── lyrics_phrase.py           # Phrase segmentation logic
+│   │   ├── lyrics_layout.py           # Text layout calculation (Qt font metrics)
+│   │   ├── lyrics_ass.py              # ASS subtitle generation
+│   │   ├── lyrics_render.py           # FFmpeg rendering (white MP4 + alpha MOV)
+│   │   └── lyrics_constants.py        # Model slugs and constants
+│   │
+│   └── ui/                            # User interface
+│       ├── __init__.py
+│       ├── app_main_window.py         # Main application window
+│       │
+│       ├── pages/                     # Mode-specific pages
+│       │   ├── __init__.py
+│       │   ├── single_page.py         # Single mode UI
+│       │   ├── batch_page.py          # Batch mode UI
+│       │   └── lyrics_page.py         # Lyrics mode UI (2-step workflow)
+│       │
+│       └── widgets/                   # Reusable UI components
+│           ├── __init__.py
+│           ├── base_widgets.py        # FileSelector, FolderSelector, CollapsibleSection
+│           ├── drop_zone.py           # Drag-and-drop file widget
+│           ├── media_preview.py       # Image/Video preview widgets
+│           └── prompt_presets.py      # Preset management widget
+│
+├── Documentation/
+│   └── Versions/                      # Historical documentation
+│
+├── scripts/
+│   ├── check_ffmpeg.py               # FFmpeg verification
+│   ├── verify_install.py             # Installation checker
+│   ├── dev_run.sh                    # Development launcher
+│   └── package.sh                    # Packaging script
+│
+├── requirements.txt                   # Python dependencies
+├── pyproject.toml                     # Project metadata
+├── README.md                          # User-facing documentation
+└── START_HERE.md                      # Quick start guide
+
+================================================================================
+5. CORE MODULES DETAILED
+================================================================================
+
+5.1 settings_store.py
+---------------------
+PURPOSE: Centralized configuration management
+
+CLASSES:
+- SettingsStore: Main settings manager
+- SingleSettings: Single mode settings (dataclass)
+- BatchSettings: Batch mode settings (dataclass)
+- LyricsSettings: Lyrics mode settings (dataclass)
+
+KEY METHODS:
+- get_single_settings() -> SingleSettings
+- save_single_settings(settings: SingleSettings)
+- get_lyrics_settings() -> LyricsSettings
+- save_lyrics_settings(settings: LyricsSettings)
+
+STORAGE LOCATION: ~/.batch_video_builder/config.json
+
+LYRICS SETTINGS FIELDS:
+```python
+@dataclass
+class LyricsSettings:
+    base_output_folder: str = "~/Movies/BatchVideoBuilder/Lyrics"
+    language: str = "auto"  # Whisper language code
+    guidance_enabled: bool = False  # Legacy, ignored
+    guidance_text: str = ""  # Legacy, ignored
+    guidance_show_probabilities: bool = False
+```
+
+5.2 replicate_client.py
+-----------------------
+PURPOSE: Wrapper for Replicate API with error handling
+
+CLASS: ReplicateClient
+
+INITIALIZATION:
+```python
+client = ReplicateClient(api_token: str)
+```
+
+KEY METHODS:
+
+run_flux_pro_11(input_dict: dict) -> Tuple[bool, Optional[str], Optional[str], Optional[dict]]
+  - Runs Flux 1.1 Pro image generation
+  - Returns: (success, image_url, prediction_id, metadata)
+
+run_demucs_vocals(audio_path: Path) -> Tuple[bool, Optional[dict], Optional[str], Optional[dict]]
+  - Runs Demucs vocal separation
+  - Model: ryan5453/demucs:5a7041cc9b82e5a558fea6b3d7b12dea89625e89da33f0447bd727c2d0ab9e77
+  - Returns: (success, outputs_dict_with_vocals_url, prediction_id, metadata)
+
+run_whisper_large_v3(audio_path: Path, language: Optional[str]) -> Tuple[bool, Optional[dict], Optional[str], Optional[dict]]
+  - Runs OpenAI Whisper large-v3 for transcription
+  - Model: openai/whisper:4d50797290df275329f202e48c76360b3f22b08d28c196cbc54600319435f8d2
+  - Returns: (success, transcript_data, prediction_id, metadata)
+
+run_force_align_wordstamps(audio_path: Path, transcript_text: str, show_probabilities: bool) -> Tuple[...]
+  - Runs forced alignment for word-level timestamps
+  - Model: cureau/force-align-wordstamps:44dedb84066ba1e00761f45c1003c5c19ed3b12ae9d42c1c1883ca4c016ffa85
+  - Returns: (success, alignment_data, prediction_id, metadata)
+
+ERROR HANDLING:
+- All methods return tuple with success flag
+- Metadata dict includes error messages
+- Handles network errors, API errors, rate limits
+
+5.3 lyrics_controller.py
+------------------------
+PURPOSE: Orchestrates the Lyrics mode 2-step workflow
+
+CLASS: LyricsController(QObject)
+
+SIGNALS:
+```python
+stage_started = Signal(str)  # stage_name
+stage_progress = Signal(str, int, str)  # stage, progress%, message
+stage_completed = Signal(str, dict)  # stage, outputs
+stage_failed = Signal(str, str)  # stage, error
+log = Signal(str)  # log message
+all_stages_completed = Signal()
+draft_ready = Signal(str)  # draft_text
+project_created = Signal(str)  # project_name
+```
+
+STATE MACHINE:
+Step 1: Generate Draft Lyrics
+  1. run_vocals() -> Demucs vocal separation -> stems/vocals.wav
+  2. run_transcribe() -> Whisper large-v3 -> transcript text
+  3. run_force_align() on transcript -> alignment_raw.json
+  4. FFmpeg silence detection (two-pass) -> silence_gaps.json
+  5. Build draft guidance text from aligned words + silence breaks -> emit draft_ready
+
+Step 2: Approve Lyrics & Render
+  1. User edits guidance text in UI
+  2. run_force_align() on edited guidance + vocals.wav -> aligned words
+  3. build_phrases_from_guidance_lines() -> phrases based on newlines
+  4. compute_layout() -> layout.json
+  5. generate_ass() -> lyrics.ass
+  6. render_dual_outputs() -> white_1080x1920.mp4 + alpha_1080x1920.mov
+
+KEY METHODS:
+- run_generate_draft(settings: LyricsSettings)
+- run_align_and_render(guidance_text: str, settings: LyricsSettings)
+- create_project(audio_path: Path, base_folder: Path) -> LyricsProject
+- set_project(project: LyricsProject, audio_path: Path)
+
+WORKER PATTERN:
+Each stage runs in a QRunnable worker:
+- SeparatorWorker (Demucs)
+- DraftTranscribeWorker (Whisper)
+- ForceAlignWorker (Force Align + silence detection + draft generation)
+- RenderWorker (Layout + ASS + FFmpeg render)
+
+5.4 lyrics_guidance.py
+----------------------
+PURPOSE: Guidance text processing and forced alignment mapping
+
+KEY FUNCTIONS:
+
+normalize_guidance_text(text: str) -> List[str]
+  - Splits text by newlines
+  - Strips whitespace
+  - Drops empty lines
+  - Returns list of phrase strings
+
+tokenize_phrase(phrase_line: str) -> List[str]
+  - Regex: r"[\w'*]+[^\w\s'*]*"
+  - Keeps apostrophes and asterisks attached (can't, f*cking)
+  - Attaches punctuation to preceding word
+
+normalize_word_for_matching(word: str) -> str
+  - Lowercase
+  - Strip external punctuation
+  - Preserve apostrophes and asterisks for matching
+
+extract_aligned_word_items(raw: Any) -> List[dict]
+  - Robustly extracts word items from various Replicate output formats
+  - Checks for: raw["wordstamps"], raw["output"], raw["data"]["wordstamps"], etc.
+
+parse_aligned_words(items: List[dict], use_probabilities: bool) -> List[AlignedWord]
+  - Converts raw word items to AlignedWord objects
+  - Validates start/end times
+  - Fixes invalid timings (end <= start)
+
+build_phrases_from_guidance_lines(lines: List[str], aligned_words: List[AlignedWord]) -> Tuple[List[WordToken], List[Phrase]]
+  - CORE LOGIC for mapping aligned words to guidance text
+  - Uses difflib.SequenceMatcher for fuzzy matching
+  - Interpolates timing for unmatched words
+  - Creates WordToken list and Phrase list based on guidance line breaks
+  - Ensures contiguous word IDs (0..N-1)
+
+5.5 lyrics_silence.py
+---------------------
+PURPOSE: FFmpeg-based silence detection and phrase breaking
+
+KEY FUNCTIONS:
+
+detect_silence_gaps_ffmpeg(audio_path: Path, noise_db: float, min_silence: float) -> List[Tuple[float, float]]
+  - Runs: ffmpeg -i audio -af silencedetect=n={noise_db}dB:d={min_silence} -f null -
+  - Parses stderr for silence_start/silence_end
+  - Returns list of (start, end) tuples
+
+detect_silence_gaps_twopass(...) -> Tuple[List[Tuple[float, float]], Dict]
+  - Macro pass: -30dB / 0.40s (sentence boundaries)
+  - Micro pass: -35dB / 0.15s (clause boundaries)
+  - Merges overlapping gaps with threshold (0.10s)
+  - Returns (merged_gaps, stats_dict)
+
+compute_phrase_breaks_from_silences(aligned_words, silence_gaps, ...) -> List[int]
+  - Snaps silence gaps to word boundaries
+  - Adds punctuation-driven breaks (strong: .!?…, weak: ,;:)
+  - Applies soft constraints:
+    - soft_target_words: (3, 8)
+    - hard_max_words: 12
+    - soft_max_chars: 120
+  - Returns list of phrase-starting word indices
+
+build_guidance_text(aligned_words: List[Dict], phrase_breaks: List[int]) -> str
+  - Joins words into phrases (one phrase per line)
+  - Attaches punctuation to preceding word
+  - Normalizes spacing (no extra spaces before punctuation)
+  - Returns newline-separated string
+
+create_phrases_from_audio(aligned_words, audio_path, ...) -> Tuple[...]
+  - High-level orchestrator
+  - Runs two-pass silence detection
+  - Computes phrase breaks
+  - Builds guidance text
+  - Returns (phrase_breaks, guidance_text, silence_gaps, silence_stats)
+
+5.6 lyrics_text_normalize.py
+-----------------------------
+PURPOSE: Text normalization and contraction fixing
+
+KEY FUNCTIONS:
+
+normalize_and_merge_contractions(words: List[WordToken or AlignedWord]) -> List[...]
+  - Detects split contractions: "can' t" -> "can't"
+  - Merges into single word with combined timing
+  - Reassigns word IDs sequentially
+  - Works with both WordToken and AlignedWord types
+
+is_strong_punct_boundary(word_text: str) -> bool
+  - Returns True if ends with: . ! ? … ...
+  - Used for mandatory phrase breaks
+
+is_medium_punct_boundary(word_text: str) -> bool
+  - Returns True if ends with: , ; :
+  - Used for optional phrase breaks (with constraints)
+
+clean_text_spacing(text: str) -> str
+  - Removes extra spaces before punctuation
+  - Normalizes spaces around apostrophes
+  - Ensures single spaces between words
+
+5.7 lyrics_layout.py
+--------------------
+PURPOSE: Calculate optimal text layout for video frame
+
+KEY FUNCTION:
+
+compute_best_layout(phrases: List[Phrase], words: List[WordToken], video_width: int, video_height: int, font_family: str) -> List[PhraseLayout]
+  - Uses Qt QFontMetrics to measure text
+  - Generates candidate layouts (1-4 lines per phrase)
+  - Binary search for maximum font size that fits
+  - Ensures text stays within margins
+  - Returns list of PhraseLayout objects
+
+PhraseLayout FIELDS:
+```python
+@dataclass
+class PhraseLayout:
+    phrase_id: int
+    lines: List[str]  # Text lines (for display)
+    lines_word_ids: List[List[int]]  # Word IDs per line (for wrapping)
+    font_size: int
+    x: int  # Position
+    y: int
+    width: int
+    height: int
+```
+
+5.8 lyrics_ass.py
+-----------------
+PURPOSE: Generate ASS subtitle file with karaoke effects
+
+KEY FUNCTION:
+
+generate_karaoke_ass(phrases: List[Phrase], words: List[WordToken], layouts: List[PhraseLayout], video_width: int, video_height: int, output_path: Path)
+  - Creates ASS file with:
+    - Script Info section
+    - Styles section (single style with colors)
+    - Events section (one Dialogue per phrase)
+  - Uses \k tags for word-level timing
+  - Uses \N for line breaks (based on lines_word_ids)
+  - Uses \pos(x, y) for explicit positioning
+  - NO LAYOUT SHIFT: Full phrase text is present from start, revealed word-by-word using SecondaryColour matching background
+
+ASS KARAOKE APPROACH:
+- Primary color (white): visible text
+- Secondary color (black): invisible text (matches background)
+- Karaoke tags (\k) reveal words by changing from secondary to primary
+- Full phrase is rendered at once, no shifting
+
+5.9 lyrics_render.py
+--------------------
+PURPOSE: FFmpeg rendering of final videos
+
+KEY FUNCTIONS:
+
+render_white_mp4(ass_path: Path, audio_path: Path, output_path: Path, width: int, height: int, duration: float)
+  - Renders white background MP4 with ASS subtitles burned in
+  - H.264 codec, yuv420p pixel format
+  - Includes audio from audio_path
+  - Uses -shortest to match audio duration
+
+render_alpha_mov(ass_path: Path, audio_path: Path, output_path: Path, width: int, height: int, duration: float)
+  - Renders ProRes 4444 with alpha channel
+  - Pixel format: yuva444p10le (alpha support)
+  - Includes audio from audio_path
+  - Transparent background, only text visible
+
+render_dual_outputs(ass_path: Path, audio_path: Path, renders_dir: Path, width: int, height: int, duration: float)
+  - Renders both white MP4 and alpha MOV
+  - Canonical outputs:
+    - renders/white_1080x1920.mp4
+    - renders/alpha_1080x1920.mov
+  - Returns dict with both paths
+
+FFmpeg COMMANDS (example):
+White MP4:
+  ffmpeg -f lavfi -i color=c=black:s={width}x{height}:r=30:d={duration} \
+    -i {audio_path} -vf "ass={ass_path}" \
+    -c:v libx264 -preset medium -crf 23 -pix_fmt yuv420p \
+    -c:a aac -b:a 192k -shortest {output_path}
+
+Alpha MOV:
+  ffmpeg -f lavfi -i color=c=black@0.0:s={width}x{height}:r=30:d={duration} \
+    -i {audio_path} -vf "ass={ass_path}" \
+    -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le \
+    -c:a aac -b:a 192k -shortest {output_path}
+
+================================================================================
+6. UI IMPLEMENTATION DETAILED
+================================================================================
+
+6.1 app_main_window.py
+----------------------
+PURPOSE: Main application window with tabbed interface
+
+CLASS: AppMainWindow(QMainWindow)
+
+LAYOUT:
+- Header with title, token input, test button
+- QTabWidget with 3 tabs:
+  - Tab 0: Single
+  - Tab 1: Batch
+  - Tab 2: Lyrics
+- Status bar with FFmpeg version
+
+TOKEN MANAGEMENT:
+- Token input field in header (QLineEdit with password mode)
+- Test button validates token by calling Replicate API
+- Token is passed to pages via token_provider callback
+- Token is sanitized (strip whitespace, remove "Bearer " prefix)
+
+WINDOW PROPERTIES:
+- Title: "Batch Video Builder"
+- Size: 1200x900
+- Fixed size (not resizable)
+
+6.2 pages/lyrics_page.py
+------------------------
+PURPOSE: Lyrics mode UI (2-step workflow)
+
+CLASS: LyricsPage(QWidget)
+
+UI STRUCTURE:
+```
+┌─────────────────────────────────────────┐
+│ Lyrics Video Generator                  │
+│ Format: 9:16 (1080×1920) • White+Alpha  │
+└─────────────────────────────────────────┘
+┌─────────────────────────────────────────┐
+│         Audio Input (BLUE)              │
+└─────────────────────────────────────────┘
+  [Square Drop Zone 180×145]
+  Audio selected: filename.mp3
+  ▶ Play
+
+  Generate draft lyrics from audio...
+  [ Step 1: Generate Draft Lyrics ]  (GREEN, full-width)
+    [Regenerate Draft]  (secondary, 260px, left-aligned)
+
+┌─────────────────────────────────────────┐
+│    Lyrics (edit as needed) ▼ OPEN      │
+│  [Large editable text box]              │
+└─────────────────────────────────────────┘
+
+  Generate word-level timestamps...
+  [ Step 2: Approve Lyrics & Render ]  (GREEN, full-width)
+    [Retry Render]  (secondary, 260px, left-aligned)
+
+┌─────────────────────────────────────────┐
+│  Video Preview (White MP4) ▶ CLOSED    │
+│  [9:16 video player 360×640]            │
+└─────────────────────────────────────────┘
+
+┌─────────────────────────────────────────┐
+│            Export (BLUE)                │
+└─────────────────────────────────────────┘
+  [Export Video] [Export Alpha]
+  [Open Project Folder]
+
+Status: Ready
+[Progress Bar]
+
+┌─────────────────────────────────────────┐
+│            Logs ▶ CLOSED                │
+│  [Log text area]                        │
+└─────────────────────────────────────────┘
+```
+
+KEY WIDGETS:
+- audio_drop_zone: DropZone (180×145, square with click/drag)
+- audio_filename_label: QLabel (blue background, prominent)
+- play_btn: QPushButton (audio player controls)
+- generate_draft_btn: QPushButton (green, 40px height)
+- regenerate_btn: QPushButton (260px max, left-aligned)
+- guidance_text_edit: QTextEdit (large, editable)
+- approve_render_btn: QPushButton (green, 40px height)
+- retry_render_btn: QPushButton (260px max, left-aligned)
+- video_preview: VideoPlayerWidget (9:16, 360×640 fixed)
+- preview_section: CollapsibleSection (auto-expands on render)
+
+BUTTON STYLING:
+Primary (Step buttons):
+  - background-color: #4CAF50 (green)
+  - color: white
+  - font-size: 13px, font-weight: bold
+  - min-height: 40px
+  - full-width
+
+Secondary (Retry buttons):
+  - default Qt styling
+  - max-width: 260px
+  - left-aligned in HBoxLayout
+
+Headers:
+  - Blue (#4A90E2): Audio Input, Export
+  - Centered, white text, bold
+
+WORKFLOW:
+1. User drops audio file
+2. Click "Step 1: Generate Draft Lyrics"
+   - Controller runs: Demucs -> Whisper -> Force Align -> Silence Detection
+   - Draft text populates guidance_text_edit
+3. User edits lyrics (optional)
+4. Click "Step 2: Approve Lyrics & Render"
+   - Controller runs: Force Align -> Layout -> ASS -> Render
+   - Preview auto-expands and loads white MP4
+5. Export buttons enable
+
+SIGNAL CONNECTIONS:
+```python
+controller.draft_ready.connect(_on_draft_ready)
+controller.project_created.connect(_on_project_created)
+controller.stage_started.connect(_on_stage_started)
+controller.stage_completed.connect(_on_stage_completed)
+controller.stage_failed.connect(_on_stage_failed)
+controller.log.connect(_log)
+```
+
+6.3 widgets/drop_zone.py
+------------------------
+PURPOSE: Drag-and-drop file selection widget
+
+CLASS: DropZone(QWidget)
+
+FEATURES:
+- Drag-and-drop file support
+- Click to open file browser
+- Visual feedback on drag enter (green border)
+- Dashed border styling
+- Displays filename after selection
+
+SIGNAL: file_dropped = Signal(Path)
+
+STYLING:
+- Dashed border: 2px
+- Border radius: 8px
+- Padding: 20px
+- Font size: 12px
+- Default: gray (#888)
+- On drag: green (#4CAF50)
+
+6.4 widgets/media_preview.py
+----------------------------
+PURPOSE: Video/image preview widgets
+
+CLASS: VideoPlayerWidget(QWidget)
+
+FEATURES:
+- QVideoWidget for video display
+- QMediaPlayer for playback
+- Play/pause button
+- Seek slider
+- Time labels (position/duration)
+- Aspect ratio support (9:16 or 16:9)
+- Optional source buttons (raw/final)
+
+ASPECT RATIO ENFORCEMENT:
+For 9:16:
+  - Fixed size: 360×640 (width×height)
+  - setMinimumSize(360, 640)
+  - setMaximumSize(360, 640)
+  - setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+  - Prevents vertical expansion bug
+
+METHOD: load_video(video_path: Path)
+  - Stops current playback
+  - Clears old source
+  - Loads new video
+  - Enables play button
+
+6.5 widgets/base_widgets.py
+---------------------------
+PURPOSE: Reusable UI components
+
+CLASS: CollapsibleSection(QWidget)
+- Clickable header bar
+- Toggleable content area
+- Arrow indicator (▶/▼)
+- Blue background header
+- Methods:
+  - add_layout(layout: QVBoxLayout)
+  - _toggle(expanded: bool)
+
+CLASS: FileSelector(QWidget)
+- Label + Browse button
+- File dialog for selection
+- Displays selected file path
+
+CLASS: FolderSelector(QWidget)
+- Label + Browse button
+- Folder dialog for selection
+- Displays selected folder path
+
+================================================================================
+7. SINGLE MODE (Image Expansion)
+================================================================================
+
+PURPOSE: Expand a single image using Flux AI and create a video
+
+WORKFLOW:
+1. User selects input image
+2. Enters prompt for expansion
+3. Optionally selects aspect ratio, resolution
+4. Clicks "Expand & Create Video"
+5. System:
+   - Uploads image to Replicate
+   - Runs Flux 1.1 Pro model
+   - Downloads expanded image
+   - Creates video using FFmpeg (zoom effect)
+   - Muxes audio if provided
+
+CONTROLLER: single_controller.py (SingleController)
+
+OUTPUT STRUCTURE:
+```
+~/Movies/BatchVideoBuilder/Single/{image_name}_{timestamp}/
+  input/
+    original.{ext}
+  expanded/
+    expanded_{aspect_ratio}.png
+  videos/
+    final_video.mp4
+  logs/
+    run.log
+```
+
+REPLICATE MODEL: black-forest-labs/flux-1.1-pro
+
+KEY SETTINGS:
+- aspect_ratio: 16:9, 9:16, 1:1, 4:3, 3:4
+- resolution: 720p, 1080p, 1440p, 4K
+- safety_tolerance: 1-5
+- prompt: User-provided expansion prompt
+
+================================================================================
+8. BATCH MODE (Bulk Processing)
+================================================================================
+
+PURPOSE: Process multiple images in parallel
+
+WORKFLOW:
+1. User selects multiple images
+2. Configures batch settings
+3. System processes all images concurrently
+4. Shows overall progress
+
+CONTROLLER: scheduler.py (Scheduler)
+
+FEATURES:
+- Concurrent processing (configurable workers)
+- Progress tracking per image
+- Cost estimation
+- Pause/resume capability
+- Error handling per image
+
+OUTPUT STRUCTURE: Same as Single mode, one folder per image
+
+================================================================================
+9. LYRICS MODE (2-STEP WORKFLOW) - DETAILED
+================================================================================
+
+9.1 OVERVIEW
+------------
+PURPOSE: Generate karaoke-style lyric videos with word-level timing
+
+FORMAT: 9:16 (1080×1920), 30fps
+OUTPUTS: Always dual render (white MP4 + alpha MOV)
+
+PIPELINE STAGES:
+Step 1 (Generate Draft):
+  1. Demucs vocal separation
+  2. Whisper transcription
+  3. Force alignment (draft)
+  4. Contraction normalization
+  5. FFmpeg silence detection (two-pass)
+  6. Phrase breaking (silence + punctuation)
+  7. Draft guidance text generation
+
+Step 2 (Approve & Render):
+  1. User edits guidance text
+  2. Force alignment (final, on edited text)
+  3. Contraction normalization
+  4. Build phrases from guidance newlines
+  5. Compute layout (Qt font metrics)
+  6. Generate ASS subtitles
+  7. Render dual outputs (white MP4 + alpha MOV)
+
+9.2 STEP 1 DETAILED: Generate Draft Lyrics
+-------------------------------------------
+
+STAGE 1.1: Vocal Separation (Demucs)
+INPUT: User-selected audio file (MP3, WAV, etc.)
+MODEL: ryan5453/demucs:5a7041cc9b82e5a558fea6b3d7b12dea89625e89da33f0447bd727c2d0ab9e77
+OUTPUT: stems/vocals.wav
+DURATION: ~30-90 seconds depending on audio length
+
+Replicate Input:
+```python
+{
+    "audio": open(audio_path, "rb")
+}
+```
+
+Replicate Output:
+```python
+{
+    "vocals": "https://replicate.delivery/.../vocals.wav",
+    "bass": "...",
+    "drums": "...",
+    "other": "..."
+}
+```
+
+Processing:
+- Download vocals.wav from URL
+- Save to project/stems/vocals.wav
+- Keep original audio in project/input/audio.{ext}
+
+STAGE 1.2: Transcription (Whisper)
+INPUT: stems/vocals.wav
+MODEL: openai/whisper:4d50797290df275329f202e48c76360b3f22b08d28c196cbc54600319435f8d2
+OUTPUT: Transcript text (for forced alignment)
+DURATION: ~20-60 seconds
+
+Replicate Input:
+```python
+{
+    "audio": open(vocals_path, "rb"),
+    "model": "large-v3",
+    "language": "auto",  # or specific language code
+    "temperature": 0,
+    "word_timestamps": False  # Segment-level only for draft transcript
+}
+```
+
+Replicate Output:
+```python
+{
+    "text": "full transcript text",
+    "segments": [
+        {
+            "start": 0.0,
+            "end": 2.5,
+            "text": "First segment"
+        },
+        ...
+    ]
+}
+```
+
+Processing:
+- Extract full transcript text
+- Save to transcript/raw_whisper.json
+- Text will be used for draft forced alignment
+
+STAGE 1.3: Draft Force Alignment
+INPUT: stems/vocals.wav + transcript text
+MODEL: cureau/force-align-wordstamps:44dedb84066ba1e00761f45c1003c5c19ed3b12ae9d42c1c1883ca4c016ffa85
+OUTPUT: Word-level timestamps for draft
+DURATION: ~15-45 seconds
+
+Replicate Input:
+```python
+{
+    "audio_file": open(vocals_path, "rb"),
+    "transcript": transcript_text,
+    "show_probabilities": False
+}
+```
+
+Replicate Output:
+```python
+{
+    "wordstamps": [
+        {
+            "word": "Hello",
+            "start": 0.12,
+            "end": 0.45,
+            "probability": 0.98  # if enabled
+        },
+        ...
+    ]
+}
+```
+
+Processing:
+1. Extract word items using extract_aligned_word_items()
+2. Parse into AlignedWord objects using parse_aligned_words()
+3. Save to transcript/alignment_raw.json
+4. Validate timing (start < end, monotonic)
+
+STAGE 1.4: Contraction Normalization
+INPUT: List of AlignedWord objects
+OUTPUT: Merged list with contractions fixed
+
+normalize_and_merge_contractions() detects patterns like:
+- "can" + "'" + "t" -> "can't"
+- "I" + "'" + "m" -> "I'm"
+- "won" + "'" + "t" -> "won't"
+
+Merging Rules:
+- Combine word text
+- Start time = first word start
+- End time = last word end
+- Probability = average (if available)
+- Reassign word IDs sequentially (0..N-1)
+
+STAGE 1.5: FFmpeg Silence Detection (Two-Pass)
+INPUT: stems/vocals.wav
+OUTPUT: Silence gaps list
+
+detect_silence_gaps_twopass() runs two FFmpeg passes:
+
+Pass 1 (Macro): Sentence boundaries
+  - Noise threshold: -30dB
+  - Min silence: 0.40s
+  - Detects long pauses (breathing, sentence breaks)
+
+Pass 2 (Micro): Clause boundaries
+  - Noise threshold: -35dB
+  - Min silence: 0.15s
+  - Detects short pauses (commas, short breaks)
+
+FFmpeg Command:
+```bash
+ffmpeg -i vocals.wav -af silencedetect=n={noise_db}dB:d={min_silence} -f null -
+```
+
+Parsing:
+- Extract silence_start and silence_end from stderr
+- Format: [silencedetect @ ...] silence_start: 1.234
+- Format: [silencedetect @ ...] silence_end: 1.678 | silence_duration: 0.444
+
+Merging:
+- Combine macro + micro gaps
+- Sort by start time
+- Merge gaps closer than 0.10s
+- Remove overlaps
+
+Output:
+- silence_gaps: [(start, end), ...]
+- silence_stats: {macro_count, micro_count, merged_count, params}
+- Save to transcript/silence_gaps.json
+
+STAGE 1.6: Phrase Breaking
+INPUT: Aligned words + silence gaps
+OUTPUT: Phrase break indices
+
+compute_phrase_breaks_from_silences() generates candidates:
+
+Silence Candidates:
+- For each gap, find nearest word boundary
+- Prefer snapping to word end (complete word before break)
+- Score = gap duration (longer gaps = higher priority)
+
+Punctuation Candidates:
+- Strong punctuation (.!?…): mandatory breaks (score +2.0)
+- Medium punctuation (,;:): optional breaks (score +0.5)
+
+Constraint Application:
+- soft_target_words: (3, 8) - ideal phrase length
+- hard_max_words: 12 - force break if exceeded
+- soft_max_chars: 120 - prefer breaks if phrase too long
+
+Algorithm:
+1. Generate all candidates (silence + punctuation)
+2. Sort by position, then by score
+3. Apply constraints:
+   - Keep strong punctuation unless phrase < 2 words
+   - Merge short phrases (< 3 words) if next is also short
+   - Split long phrases (> 12 words or > 156 chars)
+4. Return list of phrase-starting word indices
+
+Output:
+- phrase_breaks: [0, 5, 12, 18, ...]
+- Save to transcript/phrase_breaks.json
+
+STAGE 1.7: Draft Guidance Text Generation
+INPUT: Aligned words + phrase breaks
+OUTPUT: Draft guidance text (newline-separated)
+
+build_guidance_text() process:
+1. Group words by phrase
+2. For each phrase:
+   - Join word texts with spaces
+   - Attach punctuation to preceding word (no space)
+   - Normalize spacing (remove double spaces)
+3. Join phrases with newlines
+
+Example:
+```
+Input words: ["Hello", ",", "world", "!"]
+Phrase: ["Hello", ",", "world", "!"]
+Output: "Hello, world!"
+```
+
+Draft guidance text format:
+```
+Hello, world!
+How are you doing today?
+I hope you're having a great time.
+```
+
+Output:
+- draft_text: str (newline-separated)
+- Save to transcript/draft_guidance.txt
+- Emit draft_ready signal to UI
+- Populate guidance_text_edit widget
+
+9.3 STEP 2 DETAILED: Approve Lyrics & Render
+---------------------------------------------
+
+STAGE 2.1: User Edits Guidance Text
+UI: Large QTextEdit (guidance_text_edit)
+USER ACTIONS:
+- Fix transcription errors
+- Add/remove newlines (phrase boundaries)
+- Adjust punctuation
+- Add/remove words
+
+CONSTRAINTS:
+- Each non-empty line = one phrase
+- Empty lines are ignored
+- No max length enforced in Step 2
+- User has full control
+
+STAGE 2.2: Final Force Alignment
+INPUT: stems/vocals.wav + edited guidance text
+MODEL: Same as draft (force-align-wordstamps)
+OUTPUT: Final word-level timestamps
+
+normalize_guidance_text() prepares text:
+- Split by newlines
+- Strip whitespace
+- Drop empty lines
+- Join all words into single transcript string
+
+Replicate Input:
+```python
+{
+    "audio_file": open(vocals_path, "rb"),
+    "transcript": " ".join(all_guidance_words),
+    "show_probabilities": False
+}
+```
+
+Processing:
+1. Extract aligned words
+2. Normalize contractions
+3. Save to transcript/alignment_raw.json (overwrites draft if same filename)
+
+FALLBACK LOGIC:
+If alignment fails (0 words returned):
+1. Log error: "[ForceAlign] No aligned words found"
+2. Try alignment with original audio (not vocals)
+3. Save retry output to transcript/alignment_raw_retry_fullmix.json
+4. If still 0 words: STOP and show error
+5. Do NOT fall back to Whisper timing (user text must be aligned)
+
+STAGE 2.3: Build Phrases from Guidance
+INPUT: Guidance lines + aligned words
+OUTPUT: WordToken list + Phrase list
+
+build_phrases_from_guidance_lines() process:
+
+1. Tokenize guidance words (all lines)
+2. Normalize for matching (lowercase, strip punct)
+3. Align guidance tokens to aligned words using difflib.SequenceMatcher
+4. For each guidance token:
+   - If matched: use aligned start/end
+   - If inserted (no match): interpolate timing
+     - Between two matched words: distribute gap
+     - At start: clamp to first word - 0.05s
+     - At end: clamp to last word + 0.05s
+5. Create WordToken objects with final timing
+6. Build Phrase objects based on guidance lines:
+   - Each line = one phrase
+   - Phrase start = first word start
+   - Phrase end = last word end
+   - Phrase contains contiguous word IDs
+
+WordToken Schema:
+```python
+@dataclass
+class WordToken:
+    id: int
+    text: str
+    start: float
+    end: float
+    confidence: float  # from probability if available
+```
+
+Phrase Schema:
+```python
+@dataclass
+class Phrase:
+    id: int
+    text: str
+    start: float
+    end: float
+    word_ids: List[int]
+```
+
+Output:
+- words.json: List of WordToken
+- phrases.json: List of Phrase
+- Save to transcript/
+
+STAGE 2.4: Layout Computation
+INPUT: Phrases + words + video dimensions
+OUTPUT: Layout specifications per phrase
+
+compute_best_layout() process:
+
+Video Dimensions: 1080×1920 (9:16)
+Margins: 10% top/bottom, 5% left/right
+
+For each phrase:
+1. Generate candidate layouts (1-4 lines)
+2. For each candidate:
+   - Measure text using Qt QFontMetrics
+   - Binary search for max font size that fits within margins
+3. Choose best candidate (largest font size)
+4. Record layout:
+   - phrase_id
+   - lines: List[str] (text per line)
+   - lines_word_ids: List[List[int]] (word IDs per line, for wrapping)
+   - font_size
+   - x, y: position (centered horizontally, vertically)
+   - width, height: bounding box
+
+Example PhraseLayout:
+```python
+{
+    "phrase_id": 0,
+    "lines": ["Hello, world!"],
+    "lines_word_ids": [[0, 1, 2]],
+    "font_size": 72,
+    "x": 540,
+    "y": 960,
+    "width": 800,
+    "height": 100
+}
+```
+
+Output:
+- layout/layout.json: List of PhraseLayout
+- Save to project folder
+
+STAGE 2.5: ASS Subtitle Generation
+INPUT: Phrases + words + layouts
+OUTPUT: lyrics.ass file
+
+generate_karaoke_ass() creates ASS format:
+
+ASS Structure:
+```
+[Script Info]
+Title: Lyrics
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+
+[V4+ Styles]
+Style: Default,Arial,{font_size},&H00FFFFFF,&H00000000,...
+
+[Events]
+Dialogue: 0,{start},{end},Default,,0,0,0,,{\pos(x,y)\k...}text
+...
+```
+
+Karaoke Tags:
+- \pos(x, y): Explicit positioning (no drift)
+- \k{duration}: Karaoke timing (centiseconds)
+- Full phrase text is always present
+- Words revealed by changing from SecondaryColour to PrimaryColour
+
+Example Dialogue:
+```
+Dialogue: 0,0:00:00.50,0:00:03.20,Default,,0,0,0,,{\pos(540,960)\k25}Hello{\k30}, {\k40}world{\k15}!
+```
+
+Line Breaking:
+- Use lines_word_ids to insert \N at exact boundaries
+- Example: words [0,1,2] on line 1, [3,4] on line 2
+  - Text: "word0 word1 word2\Nword3 word4"
+
+Output:
+- subtitles/lyrics.ass
+- Save to project folder
+
+STAGE 2.6: Dual Rendering
+INPUT: lyrics.ass + input audio + video dimensions
+OUTPUT: white MP4 + alpha MOV
+
+render_dual_outputs() calls:
+1. render_white_mp4()
+2. render_alpha_mov()
+
+White MP4 (white_1080x1920.mp4):
+```bash
+ffmpeg -f lavfi -i color=c=black:s=1080x1920:r=30:d={duration} \
+  -i {audio_path} \
+  -vf "ass={ass_path}" \
+  -c:v libx264 -preset medium -crf 23 -pix_fmt yuv420p \
+  -c:a aac -b:a 192k \
+  -shortest \
+  {output_path}
+```
+
+Alpha MOV (alpha_1080x1920.mov):
+```bash
+ffmpeg -f lavfi -i color=c=black@0.0:s=1080x1920:r=30:d={duration} \
+  -i {audio_path} \
+  -vf "ass={ass_path}" \
+  -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le \
+  -c:a aac -b:a 192k \
+  -shortest \
+  {output_path}
+```
+
+Key Points:
+- Duration = audio file duration (ffprobe)
+- Audio from original input audio (not vocals)
+- -shortest ensures video matches audio length
+- ProRes 4444 for alpha channel support
+- 30 fps frame rate
+- AAC audio codec, 192 kbps
+
+Output:
+- renders/white_1080x1920.mp4
+- renders/alpha_1080x1920.mov
+- Both files saved to project folder
+
+STAGE 2.7: Preview & Export
+UI Actions:
+1. Preview section auto-expands
+2. White MP4 loads into VideoPlayerWidget
+3. Export buttons enable
+4. Status: "✓ Rendered: White MP4 + Alpha MOV"
+
+User can:
+- Play/pause preview
+- Seek through video
+- Export white MP4 to chosen location
+- Export alpha MOV to chosen location
+- Open project folder in Finder
+
+9.4 PROJECT FOLDER STRUCTURE
+----------------------------
+
+Location: ~/Movies/BatchVideoBuilder/Lyrics/
+
+Format: {audio_filename}__{YYYYMMDD_HHMMSS}/
+
+Example:
+```
+~/Movies/BatchVideoBuilder/Lyrics/my_song__20260111_135000/
+├── input/
+│   └── audio.mp3                  # Original audio
+├── stems/
+│   └── vocals.wav                 # Demucs output
+├── transcript/
+│   ├── raw_whisper.json           # Whisper output (segments)
+│   ├── draft_guidance.txt         # Auto-generated draft
+│   ├── final_guidance.txt         # User-edited guidance
+│   ├── alignment_raw.json         # Force alignment output
+│   ├── silence_gaps.json          # FFmpeg silence detection
+│   ├── phrase_breaks.json         # Phrase break indices
+│   ├── words.json                 # Final word-level timestamps
+│   └── phrases.json               # Final phrase list
+├── layout/
+│   └── layout.json                # Layout specifications
+├── subtitles/
+│   └── lyrics.ass                 # ASS karaoke file
+├── renders/
+│   ├── white_1080x1920.mp4        # White background render
+│   └── alpha_1080x1920.mov        # Transparent render
+└── logs/
+    └── run.log                    # Execution log
+```
+
+9.5 LYRICS MODE DATA MODELS
+---------------------------
+
+LyricsProject:
+```python
+@dataclass
+class LyricsProject:
+    project_dir: Path
+    audio_path: Path
+    vocals_wav: Optional[Path] = None
+    raw_whisper_json: Optional[Path] = None
+    draft_guidance_txt: Optional[Path] = None
+    final_guidance_txt: Optional[Path] = None
+    
+    def get_stems_dir() -> Path
+    def get_transcript_dir() -> Path
+    def get_layout_dir() -> Path
+    def get_subtitles_dir() -> Path
+    def get_renders_dir() -> Path
+    def get_logs_dir() -> Path
+```
+
+WordToken:
+```python
+@dataclass
+class WordToken:
+    id: int              # 0-based index
+    text: str            # Word text with punctuation
+    start: float         # Start time (seconds)
+    end: float           # End time (seconds)
+    confidence: float    # 0.0-1.0 (from alignment probability)
+```
+
+Phrase:
+```python
+@dataclass
+class Phrase:
+    id: int              # 0-based index
+    text: str            # Full phrase text
+    start: float         # Start time (first word start)
+    end: float           # End time (last word end)
+    word_ids: List[int]  # List of WordToken IDs in this phrase
+```
+
+AlignedWord:
+```python
+@dataclass
+class AlignedWord:
+    text: str
+    start: float
+    end: float
+    probability: Optional[float] = None
+```
+
+PhraseLayout:
+```python
+@dataclass
+class PhraseLayout:
+    phrase_id: int
+    lines: List[str]              # Text lines for display
+    lines_word_ids: List[List[int]]  # Word IDs per line (for wrapping)
+    font_size: int
+    x: int
+    y: int
+    width: int
+    height: int
+```
+
+================================================================================
+10. SETTINGS & CONFIGURATION
+================================================================================
+
+CONFIG FILE: ~/.batch_video_builder/config.json
+
+STRUCTURE:
+```json
+{
+  "single": {
+    "base_output_folder": "~/Movies/BatchVideoBuilder/Single",
+    "aspect_ratio": "16:9",
+    "resolution": "1080p",
+    "safety_tolerance": 2
+  },
+  "batch": {
+    "base_output_folder": "~/Movies/BatchVideoBuilder/Batch",
+    "max_workers": 3
+  },
+  "lyrics": {
+    "base_output_folder": "~/Movies/BatchVideoBuilder/Lyrics",
+    "language": "auto",
+    "guidance_enabled": false,
+    "guidance_text": "",
+    "guidance_show_probabilities": false
+  },
+  "last_token": ""
+}
+```
+
+SETTINGS ACCESS:
+```python
+store = SettingsStore()
+
+# Get settings
+single_settings = store.get_single_settings()
+lyrics_settings = store.get_lyrics_settings()
+
+# Modify and save
+lyrics_settings.language = "en"
+store.save_lyrics_settings(lyrics_settings)
+```
+
+DEFAULT VALUES:
+- base_output_folder: ~/Movies/BatchVideoBuilder/{mode}
+- language: "auto" (Whisper auto-detect)
+- aspect_ratio: "16:9"
+- resolution: "1080p"
+- max_workers: 3
+- safety_tolerance: 2
+
+================================================================================
+11. REPLICATE API INTEGRATION
+================================================================================
+
+API DOCUMENTATION: https://replicate.com/docs
+
+AUTHENTICATION:
+- API token required
+- Set via UI (header token input)
+- Token is sanitized (strip whitespace, remove "Bearer " prefix)
+- Token validation via test button
+
+MODELS USED:
+
+1. Flux 1.1 Pro (Image Expansion)
+   - Owner: black-forest-labs
+   - Model: flux-1.1-pro
+   - Input: image, prompt, aspect_ratio, resolution, safety_tolerance
+   - Output: expanded_image_url
+
+2. Demucs (Vocal Separation)
+   - Owner: ryan5453
+   - Model: demucs
+   - Version: 5a7041cc9b82e5a558fea6b3d7b12dea89625e89da33f0447bd727c2d0ab9e77
+   - Input: audio (file upload)
+   - Output: vocals, bass, drums, other (all URLs)
+
+3. OpenAI Whisper (Transcription)
+   - Owner: openai
+   - Model: whisper
+   - Version: 4d50797290df275329f202e48c76360b3f22b08d28c196cbc54600319435f8d2
+   - Input: audio, model="large-v3", language, temperature
+   - Output: text, segments
+
+4. Force Align Wordstamps (Word-Level Alignment)
+   - Owner: cureau
+   - Model: force-align-wordstamps
+   - Version: 44dedb84066ba1e00761f45c1003c5c19ed3b12ae9d42c1c1883ca4c016ffa85
+   - Input: audio_file, transcript, show_probabilities
+   - Output: wordstamps (list of {word, start, end, probability})
+
+ERROR HANDLING:
+- All API calls wrapped in try/except
+- Network errors caught and logged
+- Rate limits handled with retries
+- Invalid token detection
+- 401 errors mapped to token issues
+- All errors returned via tuple (success, data, pred_id, metadata)
+
+USAGE PATTERN:
+```python
+client = ReplicateClient(token)
+success, data, pred_id, metadata = client.run_demucs_vocals(audio_path)
+
+if success:
+    vocals_url = data.get("vocals")
+    download_file(vocals_url, output_path)
+else:
+    error_msg = metadata.get("error", "Unknown error")
+    log_error(error_msg)
+```
+
+================================================================================
+12. FFMPEG INTEGRATION
+================================================================================
+
+FFmpeg VERSION: 7.0+
+LOCATION: /opt/homebrew/bin/ffmpeg (macOS) or PATH
+
+STARTUP CHECK:
+- App checks FFmpeg availability on launch
+- Displays version in status bar
+- Exits if FFmpeg not found
+
+USAGE AREAS:
+
+1. SILENCE DETECTION (Lyrics Mode)
+   Command:
+   ```bash
+   ffmpeg -i vocals.wav \
+     -af silencedetect=n=-35dB:d=0.15 \
+     -f null -
+   ```
+   Output: stderr with silence_start/silence_end timestamps
+
+2. WHITE MP4 RENDERING (Lyrics Mode)
+   Command:
+   ```bash
+   ffmpeg -f lavfi -i color=c=black:s=1080x1920:r=30:d={duration} \
+     -i audio.mp3 \
+     -vf "ass=lyrics.ass" \
+     -c:v libx264 -preset medium -crf 23 -pix_fmt yuv420p \
+     -c:a aac -b:a 192k \
+     -shortest \
+     output.mp4
+   ```
+
+3. ALPHA MOV RENDERING (Lyrics Mode)
+   Command:
+   ```bash
+   ffmpeg -f lavfi -i color=c=black@0.0:s=1080x1920:r=30:d={duration} \
+     -i audio.mp3 \
+     -vf "ass=lyrics.ass" \
+     -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le \
+     -c:a aac -b:a 192k \
+     -shortest \
+     output.mov
+   ```
+
+4. AUDIO DURATION PROBE
+   Command:
+   ```bash
+   ffprobe -v error -show_entries format=duration \
+     -of default=noprint_wrappers=1:nokey=1 \
+     audio.mp3
+   ```
+   Output: duration in seconds (float)
+
+5. VIDEO ZOOM EFFECT (Single/Batch Mode)
+   - Creates zoom-in effect on expanded image
+   - 8-second duration
+   - Smooth easing
+
+PYTHON WRAPPER:
+```python
+import subprocess
+
+def run_ffmpeg(command: List[str]) -> Tuple[bool, str]:
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=True
+        )
+        return True, result.stdout
+    except subprocess.CalledProcessError as e:
+        return False, e.stderr
+```
+
+================================================================================
+13. DATA MODELS & SCHEMAS
+================================================================================
+
+13.1 Single/Batch Models (models.py)
+------------------------------------
+
+Job:
+```python
+@dataclass
+class Job:
+    id: str
+    input_image_path: Path
+    prompt: str
+    status: str  # pending, processing, completed, failed
+    expanded_image_url: Optional[str] = None
+    video_path: Optional[Path] = None
+    error: Optional[str] = None
+    created_at: datetime = field(default_factory=datetime.now)
+```
+
+13.2 Lyrics Models (lyrics_models.py)
+-------------------------------------
+
+All models defined above in section 9.5
+
+13.3 Settings Models (settings_store.py)
+----------------------------------------
+
+SingleSettings:
+```python
+@dataclass
+class SingleSettings:
+    base_output_folder: str = "~/Movies/BatchVideoBuilder/Single"
+    aspect_ratio: str = "16:9"
+    resolution: str = "1080p"
+    safety_tolerance: int = 2
+```
+
+BatchSettings:
+```python
+@dataclass
+class BatchSettings:
+    base_output_folder: str = "~/Movies/BatchVideoBuilder/Batch"
+    max_workers: int = 3
+```
+
+LyricsSettings:
+```python
+@dataclass
+class LyricsSettings:
+    base_output_folder: str = "~/Movies/BatchVideoBuilder/Lyrics"
+    language: str = "auto"
+    guidance_enabled: bool = False  # Legacy
+    guidance_text: str = ""  # Legacy
+    guidance_show_probabilities: bool = False
+```
+
+13.4 JSON Schemas
+----------------
+
+words.json:
+```json
+{
+  "words": [
+    {
+      "id": 0,
+      "text": "Hello",
+      "start": 0.5,
+      "end": 0.8,
+      "confidence": 0.95
+    },
+    ...
+  ],
+  "source": "force-align-wordstamps",
+  "language": "en",
+  "created_at": "2026-01-11T13:50:00"
+}
+```
+
+phrases.json:
+```json
+{
+  "phrases": [
+    {
+      "id": 0,
+      "text": "Hello, world!",
+      "start": 0.5,
+      "end": 2.1,
+      "word_ids": [0, 1, 2]
+    },
+    ...
+  ],
+  "pause_gap_threshold": 0.15,
+  "max_words_per_phrase": 12,
+  "punctuation_breaks": true
+}
+```
+
+layout.json:
+```json
+{
+  "layouts": [
+    {
+      "phrase_id": 0,
+      "lines": ["Hello, world!"],
+      "lines_word_ids": [[0, 1, 2]],
+      "font_size": 72,
+      "x": 540,
+      "y": 960,
+      "width": 800,
+      "height": 100
+    },
+    ...
+  ]
+}
+```
+
+silence_gaps.json:
+```json
+{
+  "gaps": [
+    [1.2, 1.5],
+    [3.8, 4.1],
+    ...
+  ],
+  "stats": {
+    "macro_count": 3,
+    "micro_count": 11,
+    "merged_count": 12,
+    "params": {
+      "macro_noise_db": -30.0,
+      "macro_min_silence": 0.40,
+      "micro_noise_db": -35.0,
+      "micro_min_silence": 0.15,
+      "merge_threshold": 0.10
+    }
+  }
+}
+```
+
+================================================================================
+14. PROJECT FOLDER STRUCTURES
+================================================================================
+
+SINGLE MODE:
+```
+~/Movies/BatchVideoBuilder/Single/{image_name}_{timestamp}/
+├── input/
+│   └── original.{ext}
+├── expanded/
+│   └── expanded_{aspect_ratio}.png
+├── videos/
+│   └── final_video.mp4
+└── logs/
+    └── run.log
+```
+
+BATCH MODE:
+Same as Single, one folder per image
+
+LYRICS MODE:
+```
+~/Movies/BatchVideoBuilder/Lyrics/{audio_name}__{timestamp}/
+├── input/
+│   └── audio.{ext}
+├── stems/
+│   └── vocals.wav
+├── transcript/
+│   ├── raw_whisper.json
+│   ├── draft_guidance.txt
+│   ├── final_guidance.txt
+│   ├── alignment_raw.json
+│   ├── alignment_raw_retry_fullmix.json (if fallback used)
+│   ├── silence_gaps.json
+│   ├── phrase_breaks.json
+│   ├── words.json
+│   └── phrases.json
+├── layout/
+│   └── layout.json
+├── subtitles/
+│   └── lyrics.ass
+├── renders/
+│   ├── white_1080x1920.mp4
+│   └── alpha_1080x1920.mov
+└── logs/
+    └── run.log
+```
+
+================================================================================
+15. RENDERING PIPELINES
+================================================================================
+
+15.1 Single/Batch Rendering
+---------------------------
+1. Expand image with Flux
+2. Download expanded image
+3. Generate zoom effect video with FFmpeg
+4. Optional: mux audio if provided
+
+15.2 Lyrics Rendering (Detailed)
+--------------------------------
+
+INPUT:
+- lyrics.ass (ASS subtitle file)
+- input audio (original, full mix)
+- Video dimensions: 1080×1920
+- Duration: audio file duration
+
+PROCESS:
+
+Step 1: Create Black Background Video
+```bash
+ffmpeg -f lavfi -i color=c=black:s=1080x1920:r=30:d={duration}
+```
+- Format: lavfi (FFmpeg input filter)
+- Color: solid black (or black@0.0 for alpha)
+- Size: 1080×1920
+- Frame rate: 30 fps
+- Duration: matches audio
+
+Step 2: Burn ASS Subtitles
+```bash
+-vf "ass={ass_path}"
+```
+- Video filter: ass
+- Renders ASS subtitles onto video frames
+- Respects all ASS styling (colors, positions, karaoke tags)
+
+Step 3: Encode Video
+White MP4:
+```bash
+-c:v libx264 -preset medium -crf 23 -pix_fmt yuv420p
+```
+- Codec: H.264 (libx264)
+- Preset: medium (balance speed/quality)
+- CRF: 23 (quality level, lower = better)
+- Pixel format: yuv420p (standard)
+
+Alpha MOV:
+```bash
+-c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le
+```
+- Codec: ProRes 4444 (supports alpha)
+- Profile: 4444 (alpha channel)
+- Pixel format: yuva444p10le (10-bit with alpha)
+
+Step 4: Encode Audio
+```bash
+-i {audio_path} -c:a aac -b:a 192k
+```
+- Input: original audio file
+- Codec: AAC
+- Bitrate: 192 kbps
+
+Step 5: Sync and Output
+```bash
+-shortest {output_path}
+```
+- -shortest: end when shortest stream ends (ensures video matches audio)
+- Output: final video file
+
+COMPLETE COMMAND (White MP4):
+```bash
+ffmpeg \
+  -f lavfi -i color=c=black:s=1080x1920:r=30:d=45.5 \
+  -i ~/Movies/audio.mp3 \
+  -vf "ass=/path/to/lyrics.ass" \
+  -c:v libx264 -preset medium -crf 23 -pix_fmt yuv420p \
+  -c:a aac -b:a 192k \
+  -shortest \
+  ~/Movies/output.mp4
+```
+
+COMPLETE COMMAND (Alpha MOV):
+```bash
+ffmpeg \
+  -f lavfi -i color=c=black@0.0:s=1080x1920:r=30:d=45.5 \
+  -i ~/Movies/audio.mp3 \
+  -vf "ass=/path/to/lyrics.ass" \
+  -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le \
+  -c:a aac -b:a 192k \
+  -shortest \
+  ~/Movies/output.mov
+```
+
+OUTPUT VERIFICATION:
+- Check file exists
+- Check duration matches audio
+- Check frame count (duration * 30 fps)
+- For alpha: verify alpha channel (ffprobe pix_fmt)
+
+================================================================================
+16. ERROR HANDLING & LOGGING
+================================================================================
+
+16.1 DualLogger (logger.py)
+---------------------------
+PURPOSE: Log to both file and UI simultaneously
+
+CLASS: DualLogger
+
+METHODS:
+- info(message: str)
+- warning(message: str)
+- error(message: str)
+- debug(message: str)
+
+DESTINATIONS:
+1. File: {project_dir}/logs/run.log
+2. UI: Emitted via log signal to UI log widget
+
+FORMAT:
+```
+[YYYY-MM-DD HH:MM:SS] LEVEL: message
+```
+
+16.2 Error Handling Patterns
+----------------------------
+
+Controller Methods:
+```python
+try:
+    # Heavy operation
+    success, data, pred_id, metadata = self.client.run_model(...)
+    if not success:
+        error_msg = metadata.get("error", "Unknown error")
+        self.log.emit(f"ERROR: {error_msg}")
+        self.stage_failed.emit(stage_name, error_msg)
+        return
+    # Process data
+    self.stage_completed.emit(stage_name, outputs)
+except Exception as e:
+    error_msg = f"Unexpected error: {str(e)}"
+    self.log.emit(f"ERROR: {error_msg}")
+    self.stage_failed.emit(stage_name, error_msg)
+```
+
+UI Error Display:
+```python
+@Slot(str, str)
+def _on_stage_failed(self, stage: str, error: str):
+    self.status_label.setText(f"✗ {stage} failed")
+    self._log(f"ERROR: {stage} failed - {error}")
+    QMessageBox.critical(self, "Stage Failed", f"{stage} failed:\n{error}")
+```
+
+16.3 Common Errors
+-----------------
+
+Replicate API:
+- 401: Invalid token -> "Replicate API error: Invalid token"
+- 404: Model not found -> "Model not found or permission denied"
+- 422: Invalid input -> "Invalid input parameters"
+- Network timeout -> "Network timeout, please retry"
+
+FFmpeg:
+- Not found -> "FFmpeg not found in PATH"
+- Command failed -> Parse stderr for error
+- File not found -> "Input file not found: {path}"
+
+File Operations:
+- Permission denied -> "Permission denied: {path}"
+- Disk full -> "Disk full, cannot write to {path}"
+- File exists -> Overwrite with confirmation
+
+Worker Errors:
+- Task timeout -> "Task timed out after {duration}s"
+- Worker crashed -> "Worker crashed: {exception}"
+- Queue full -> "Task queue full, please wait"
+
+================================================================================
+17. ONE-SHOT BUILD INSTRUCTIONS
+================================================================================
+
+PLATFORM: macOS (tested on macOS 14+)
+PYTHON: 3.9+
+SHELL: zsh (default macOS shell)
+
+17.1 PREREQUISITES
+-----------------
+
+1. Install Python 3.9+
+   ```bash
+   brew install python@3.11
+   ```
+
+2. Install FFmpeg 7.0+
+   ```bash
+   brew install ffmpeg
+   ```
+
+3. Verify installations
+   ```bash
+   python3 --version  # Should be 3.9+
+   ffmpeg -version    # Should be 7.0+
+   ```
+
+4. Get Replicate API token
+   - Sign up at https://replicate.com
+   - Get API token from account settings
+
+17.2 PROJECT SETUP
+-----------------
+
+1. Create project structure:
+   ```bash
+   mkdir -p it-does-videos
+   cd it-does-videos
+   
+   mkdir -p app/core
+   mkdir -p app/ui/pages
+   mkdir -p app/ui/widgets
+   mkdir -p Documentation/Versions
+   mkdir -p scripts
+   ```
+
+2. Create requirements.txt:
+   ```
+   PySide6>=6.6.0
+   replicate>=0.25.0
+   Pillow>=10.0.0
+   pillow-heif>=0.15.0
+   requests>=2.31.0
+   ```
+
+3. Create virtual environment:
+   ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install -r requirements.txt
+   ```
+
+17.3 CORE MODULE IMPLEMENTATION ORDER
+-------------------------------------
+
+Implement files in this order to avoid dependency issues:
+
+1. app/__init__.py (empty)
+2. app/core/__init__.py (empty)
+3. app/core/models.py (data classes)
+4. app/core/lyrics_models.py (lyrics data classes)
+5. app/core/settings_store.py (settings management)
+6. app/core/logger.py (logging utility)
+7. app/core/file_utils.py (file operations)
+8. app/core/replicate_client.py (API wrapper)
+9. app/core/lyrics_constants.py (model slugs)
+10. app/core/lyrics_transcript.py (Whisper output parsing)
+11. app/core/lyrics_text_normalize.py (contraction fixing)
+12. app/core/lyrics_guidance.py (alignment mapping)
+13. app/core/lyrics_silence.py (FFmpeg silence detection)
+14. app/core/lyrics_phrase.py (phrase segmentation)
+15. app/core/lyrics_layout.py (layout calculation)
+16. app/core/lyrics_ass.py (ASS generation)
+17. app/core/lyrics_render.py (FFmpeg rendering)
+18. app/core/lyrics_controller.py (main controller)
+19. app/core/single_controller.py (single mode)
+20. app/core/scheduler.py (batch processing)
+21. app/core/presets_store.py (preset management)
+22. app/core/cost.py (cost tracking)
+23. app/core/ffmpeg_mux.py (audio muxing)
+
+17.4 UI MODULE IMPLEMENTATION ORDER
+-----------------------------------
+
+1. app/ui/__init__.py (empty)
+2. app/ui/widgets/__init__.py (empty)
+3. app/ui/widgets/drop_zone.py (drag-drop widget)
+4. app/ui/widgets/media_preview.py (preview widgets)
+5. app/ui/widgets/base_widgets.py (collapsible, selectors)
+6. app/ui/widgets/prompt_presets.py (preset widget)
+7. app/ui/pages/__init__.py (empty)
+8. app/ui/pages/single_page.py (single mode UI)
+9. app/ui/pages/batch_page.py (batch mode UI)
+10. app/ui/pages/lyrics_page.py (lyrics mode UI)
+11. app/ui/app_main_window.py (main window)
+12. app/__main__.py (entry point)
+
+17.5 ENTRY POINT
+---------------
+
+app/__main__.py:
+```python
+import sys
+from PySide6.QtWidgets import QApplication
+from .ui.app_main_window import AppMainWindow
+
+def main():
+    app = QApplication(sys.argv)
+    window = AppMainWindow()
+    window.show()
+    sys.exit(app.exec())
+
+if __name__ == "__main__":
+    main()
+```
+
+17.6 RUN APPLICATION
+-------------------
+
+```bash
+cd it-does-videos
+source .venv/bin/activate
+python -m app
+```
+
+17.7 TESTING CHECKLIST
+---------------------
+
+Single Mode:
+- [ ] Select image
+- [ ] Enter prompt
+- [ ] Expand & create video
+- [ ] Video plays correctly
+
+Batch Mode:
+- [ ] Select multiple images
+- [ ] Process batch
+- [ ] All videos created
+
+Lyrics Mode:
+- [ ] Upload audio
+- [ ] Generate draft lyrics
+- [ ] Edit lyrics
+- [ ] Approve & render
+- [ ] Preview shows white MP4
+- [ ] Export both outputs
+- [ ] Karaoke timing accurate
+- [ ] No layout shifting during reveal
+
+17.8 TROUBLESHOOTING
+-------------------
+
+FFmpeg not found:
+- Add to PATH: export PATH="/opt/homebrew/bin:$PATH"
+- Or specify in code: FFMPEG_PATH = "/opt/homebrew/bin/ffmpeg"
+
+Replicate token error:
+- Verify token in UI header
+- Check token has no spaces
+- Test with "Test Token" button
+
+Qt import error:
+- Install PySide6: pip install PySide6
+- Check Python version: python3 --version
+
+Video won't play:
+- Check FFmpeg version: ffmpeg -version
+- Verify codec support: ffmpeg -codecs | grep h264
+
+================================================================================
+END OF DOCUMENTATION
+================================================================================
+
+This documentation provides everything needed to recreate "It Does Videos" 
+from scratch. All architecture patterns, data models, API integrations, 
+rendering pipelines, and UI implementations are fully specified.
+
+For questions or updates, refer to the source code in the GitHub repository.
+
+Repository: https://github.com/ddwyer77/it-does-videos
+
+Last Updated: January 11, 2026
+Documentation Version: 2.0
+

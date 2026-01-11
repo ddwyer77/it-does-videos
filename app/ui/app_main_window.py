@@ -12,6 +12,7 @@ from ..core.settings_store import SettingsStore
 from ..core.ffmpeg_mux import check_ffmpeg_installed
 from .pages.batch_page import BatchPage
 from .pages.single_page import SinglePage
+from .pages.lyrics_page import LyricsPage
 
 
 class AppMainWindow(QMainWindow):
@@ -37,8 +38,10 @@ class AppMainWindow(QMainWindow):
         last_mode = self.settings_store.get_last_mode()
         if last_mode == "batch":
             self.sidebar.setCurrentRow(1)
+        elif last_mode == "lyrics":
+            self.sidebar.setCurrentRow(2)
         else:
-            self.sidebar.setCurrentRow(0)
+            self.sidebar.setCurrentRow(0)  # Default to single
     
     def _setup_ui(self):
         """Setup the user interface."""
@@ -89,6 +92,10 @@ class AppMainWindow(QMainWindow):
         batch_item.setTextAlignment(Qt.AlignCenter)
         self.sidebar.addItem(batch_item)
         
+        lyrics_item = QListWidgetItem("Lyrics")
+        lyrics_item.setTextAlignment(Qt.AlignCenter)
+        self.sidebar.addItem(lyrics_item)
+        
         self.sidebar.setCurrentRow(0)
         self.sidebar.currentRowChanged.connect(self._on_mode_changed)
         
@@ -100,9 +107,11 @@ class AppMainWindow(QMainWindow):
         # Create pages (passing token provider)
         self.single_page = SinglePage(token_provider=self._get_token)
         self.batch_page = BatchPage(token_provider=self._get_token)
+        self.lyrics_page = LyricsPage(token_provider=self._get_token)
         
         self.pages.addWidget(self.single_page)  # Index 0
         self.pages.addWidget(self.batch_page)   # Index 1
+        self.pages.addWidget(self.lyrics_page)  # Index 2
         
         content_layout.addWidget(self.pages, 1)
         
@@ -113,7 +122,10 @@ class AppMainWindow(QMainWindow):
     
     def _get_token(self) -> str:
         """Get the current API token."""
-        return self.token_edit.text().strip()
+        token = self.token_edit.text().strip()
+        # Remove any potential hidden characters
+        token = ''.join(c for c in token if c.isprintable())
+        return token
     
     @Slot(int)
     def _on_mode_changed(self, index: int):
@@ -121,14 +133,24 @@ class AppMainWindow(QMainWindow):
         self.pages.setCurrentIndex(index)
         
         # Save last mode
-        mode = "single" if index == 0 else "batch"
+        if index == 0:
+            mode = "single"
+        elif index == 1:
+            mode = "batch"
+        elif index == 2:
+            mode = "lyrics"
+        else:
+            mode = "single"
+        
         self.settings_store.save_last_mode(mode)
     
     @Slot()
     def _on_token_changed(self):
         """Handle token text change."""
-        # Auto-save token
+        # Auto-save token with sanitization
         token = self.token_edit.text().strip()
+        # Remove any potential hidden characters  
+        token = ''.join(c for c in token if c.isprintable())
         if token:
             self.settings_store.save_token(token)
     
@@ -175,22 +197,26 @@ class AppMainWindow(QMainWindow):
         """Check if ffmpeg is installed."""
         is_installed, message = check_ffmpeg_installed()
         if not is_installed:
-            # Log to both pages
+            # Log to all pages
             if hasattr(self.single_page, '_log'):
                 self.single_page._log(f"WARNING: {message}")
             if hasattr(self.batch_page, '_log'):
                 self.batch_page._log(f"WARNING: {message}")
+            if hasattr(self.lyrics_page, '_log'):
+                self.lyrics_page._log(f"WARNING: {message}")
             
             QMessageBox.warning(
                 self,
                 "FFmpeg Not Found",
-                f"{message}\n\nAudio muxing will not work until ffmpeg is installed.\n\n"
+                f"{message}\n\nVideo rendering will not work until ffmpeg is installed.\n\n"
                 "Install with: brew install ffmpeg"
             )
         else:
-            # Log success to both pages
+            # Log success to all pages
             if hasattr(self.single_page, '_log'):
                 self.single_page._log(f"FFmpeg found: {message}")
             if hasattr(self.batch_page, '_log'):
                 self.batch_page._log(f"FFmpeg found: {message}")
+            if hasattr(self.lyrics_page, '_log'):
+                self.lyrics_page._log(f"FFmpeg found: {message}")
 

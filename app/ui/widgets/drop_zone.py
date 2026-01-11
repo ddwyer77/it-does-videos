@@ -29,9 +29,9 @@ class DropZone(QWidget):
             QLabel {
                 border: 2px dashed #888;
                 border-radius: 8px;
-                padding: 40px;
+                padding: 20px;
                 background-color: #f8f8f8;
-                font-size: 13px;
+                font-size: 12px;
                 color: #666;
             }
         """)
@@ -50,9 +50,9 @@ class DropZone(QWidget):
                 QLabel {
                     border: 2px dashed #4CAF50;
                     border-radius: 8px;
-                    padding: 40px;
+                    padding: 20px;
                     background-color: #e8f5e9;
-                    font-size: 13px;
+                    font-size: 12px;
                     color: #2e7d32;
                 }
             """)
@@ -100,9 +100,9 @@ class DropZone(QWidget):
             QLabel {
                 border: 2px dashed #888;
                 border-radius: 8px;
-                padding: 40px;
+                padding: 20px;
                 background-color: #f8f8f8;
-                font-size: 13px;
+                font-size: 12px;
                 color: #666;
             }
         """)
@@ -110,4 +110,6 @@ class DropZone(QWidget):
     def get_file(self) -> Path:
         """Get the current file path."""
         return self.current_file
+
+
 

@@ -49,6 +49,61 @@ class BatchSettings:
         return cls(**{k: v for k, v in data.items() if k in cls.__annotations__})
 
 
+@dataclass
+class LyricsSettings:
+    """Settings for Lyrics mode - simplified for 2-step workflow."""
+    # Base output folder for all lyrics projects (not shown in UI)
+    base_output_folder: str = "~/Movies/BatchVideoBuilder/Lyrics"
+    
+    # Hard-coded format (not shown in UI)
+    # 9:16, 1080x1920, 30fps, always render both white MP4 + alpha MOV
+    
+    # Phrase segmentation (internal, not exposed in UI currently)
+    pause_gap_threshold: float = 0.6
+    max_words_per_phrase: int = 7
+    punctuation_phrase_breaks: bool = True
+    
+    # Typography (internal, not exposed in UI currently)
+    font_name: str = "Arial Narrow"
+    scale_x: int = 90
+    blur: float = 0.9
+    margin_l: int = 120
+    margin_t: int = 180
+    margin_r: int = 120
+    margin_b: int = 180
+    ass_alignment: int = 5  # 5 = middle-center
+    
+    # Deprecated/removed fields kept for backward compatibility during migration
+    output_folder: str = ""  # Deprecated, use base_output_folder
+    aspect_ratio: str = "9:16"  # Now hardcoded
+    resolution: str = "1080x1920"  # Now hardcoded
+    fps: int = 30  # Now hardcoded
+    background_mode: str = "white"  # Removed
+    render_type: str = "standalone"  # Removed
+    language: str = "auto"  # Now always auto
+    include_audio_in_overlay: bool = True  # Now always True
+    separator_model: str = "demucs"  # Now hardcoded
+    transcription_model: str = "openai_whisper"  # Now hardcoded
+    loop_background_if_short: bool = True  # Removed (no burn-on-bg)
+    audio_source: str = "input_audio"  # Now always input_audio
+    guidance_enabled: bool = False  # Deprecated, always use guidance now
+    guidance_text: str = ""  # User input, not persisted
+    guidance_show_probabilities: bool = False  # Now always False
+    
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+    
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> 'LyricsSettings':
+        # Backward compatibility: filter to known fields only
+        valid_fields = {k: v for k, v in data.items() if k in cls.__annotations__}
+        # Create instance with defaults, then update with valid fields
+        instance = cls()
+        for key, value in valid_fields.items():
+            setattr(instance, key, value)
+        return instance
+
+
 class SettingsStore:
     """Manages application settings stored in JSON file."""
     
@@ -81,11 +136,16 @@ class SettingsStore:
     
     def _get_default_settings(self) -> Dict[str, Any]:
         """Get default settings structure."""
+        default_lyrics_output = str(Path.home() / "Movies" / "BatchVideoBuilder" / "Lyrics")
+        lyrics_settings = LyricsSettings()
+        lyrics_settings.output_folder = default_lyrics_output
+        
         return {
             'replicate_token': '',
             'last_mode': 'single',
             'single': SingleSettings().to_dict(),
-            'batch': BatchSettings().to_dict()
+            'batch': BatchSettings().to_dict(),
+            'lyrics': lyrics_settings.to_dict()
         }
     
     def save_settings(self, settings: Dict[str, Any]) -> bool:
@@ -108,12 +168,15 @@ class SettingsStore:
     def get_token(self) -> str:
         """Get Replicate API token."""
         settings = self.load_settings()
-        return settings.get('replicate_token', '')
+        token = settings.get('replicate_token', '')
+        # Strip whitespace to handle paste issues
+        return token.strip() if token else ''
     
     def save_token(self, token: str) -> bool:
         """Save Replicate API token."""
         settings = self.load_settings()
-        settings['replicate_token'] = token
+        # Strip whitespace when saving to prevent paste issues
+        settings['replicate_token'] = token.strip() if token else ''
         return self.save_settings(settings)
     
     def get_last_mode(self) -> str:
@@ -148,4 +211,16 @@ class SettingsStore:
         settings = self.load_settings()
         settings['batch'] = batch_settings.to_dict()
         return self.save_settings(settings)
+    
+    def get_lyrics_settings(self) -> 'LyricsSettings':
+        """Get Lyrics mode settings."""
+        settings = self.load_settings()
+        return LyricsSettings.from_dict(settings.get('lyrics', {}))
+    
+    def save_lyrics_settings(self, lyrics_settings: 'LyricsSettings') -> bool:
+        """Save Lyrics mode settings."""
+        settings = self.load_settings()
+        settings['lyrics'] = lyrics_settings.to_dict()
+        return self.save_settings(settings)
+
 

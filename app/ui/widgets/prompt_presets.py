@@ -190,3 +190,5 @@ class PromptPresetsWidget(QWidget):
         """Get the pending preset name (for save operation)."""
         return getattr(self, '_pending_preset_name', '')
 
+
+

@@ -396,3 +396,5 @@ class SingleController(QObject):
         self.session.final_video_path = outputs['final_path']
         self.stage_completed.emit(stage, outputs)
 
+
+

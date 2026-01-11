@@ -3,7 +3,7 @@
 from pathlib import Path
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QSlider, QTabWidget, QGroupBox
+    QSlider, QTabWidget, QGroupBox, QSizePolicy
 )
 from PySide6.QtCore import Qt, QUrl, Slot
 from PySide6.QtGui import QPixmap
@@ -80,16 +80,34 @@ class ImagePreviewWidget(QWidget):
 class VideoPlayerWidget(QWidget):
     """Widget for playing videos with controls."""
     
-    def __init__(self):
+    def __init__(self, aspect_ratio: str = "16:9", show_source_buttons: bool = True):
         super().__init__()
         
         layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(5)
         
-        # Video display
+        # Video display with aspect ratio - use a container for sizing
         self.video_widget = QVideoWidget()
-        self.video_widget.setMinimumSize(640, 360)
+        
+        # Set size based on aspect ratio with strict constraints
+        if aspect_ratio == "9:16":
+            # Vertical video (9:16) - good size for lyrics preview
+            preview_width = 360
+            preview_height = int(preview_width * 16 / 9)  # 640
+            # Use BOTH min and max to prevent expansion
+            self.video_widget.setMinimumSize(preview_width, preview_height)
+            self.video_widget.setMaximumSize(preview_width, preview_height)
+            # Prevent widget from expanding
+            self.video_widget.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        else:
+            # Default horizontal (16:9)
+            self.video_widget.setMinimumSize(640, 360)
+            self.video_widget.setMaximumSize(640, 360)
+            self.video_widget.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        
         self.video_widget.setStyleSheet("QVideoWidget { background-color: black; }")
-        layout.addWidget(self.video_widget)
+        layout.addWidget(self.video_widget, alignment=Qt.AlignCenter)
         
         # Media player setup
         self.media_player = QMediaPlayer()
@@ -122,24 +140,29 @@ class VideoPlayerWidget(QWidget):
         
         layout.addLayout(controls_layout)
         
-        # Video source selection
-        source_layout = QHBoxLayout()
-        source_layout.addWidget(QLabel("Source:"))
-        
-        self.raw_button = QPushButton("Raw")
-        self.raw_button.setCheckable(True)
-        self.raw_button.setEnabled(False)
-        self.raw_button.clicked.connect(lambda: self._switch_video("raw"))
-        source_layout.addWidget(self.raw_button)
-        
-        self.final_button = QPushButton("Final")
-        self.final_button.setCheckable(True)
-        self.final_button.setEnabled(False)
-        self.final_button.clicked.connect(lambda: self._switch_video("final"))
-        source_layout.addWidget(self.final_button)
-        
-        source_layout.addStretch()
-        layout.addLayout(source_layout)
+        # Video source selection (optional)
+        if show_source_buttons:
+            source_layout = QHBoxLayout()
+            source_layout.addWidget(QLabel("Source:"))
+            
+            self.raw_button = QPushButton("Raw")
+            self.raw_button.setCheckable(True)
+            self.raw_button.setEnabled(False)
+            self.raw_button.clicked.connect(lambda: self._switch_video("raw"))
+            source_layout.addWidget(self.raw_button)
+            
+            self.final_button = QPushButton("Final")
+            self.final_button.setCheckable(True)
+            self.final_button.setEnabled(False)
+            self.final_button.clicked.connect(lambda: self._switch_video("final"))
+            source_layout.addWidget(self.final_button)
+            
+            source_layout.addStretch()
+            layout.addLayout(source_layout)
+        else:
+            # Initialize buttons as None if not shown
+            self.raw_button = None
+            self.final_button = None
         
         self.setLayout(layout)
         
@@ -151,26 +174,47 @@ class VideoPlayerWidget(QWidget):
     def set_raw_video(self, video_path: Path):
         """Set the raw video path."""
         self.raw_video_path = video_path
-        self.raw_button.setEnabled(True)
-        if not self.current_source:
-            self.raw_button.setChecked(True)
+        if self.raw_button:
+            self.raw_button.setEnabled(True)
+            if not self.current_source:
+                self.raw_button.setChecked(True)
+                self._load_video(video_path)
+        elif not self.current_source:
             self._load_video(video_path)
     
     def set_final_video(self, video_path: Path):
         """Set the final video path."""
         self.final_video_path = video_path
-        self.final_button.setEnabled(True)
-        self.final_button.setChecked(True)
+        if self.final_button:
+            self.final_button.setEnabled(True)
+            self.final_button.setChecked(True)
+        self._load_video(video_path)
+    
+    def load_video(self, video_path: Path):
+        """Load a video directly (public method for simple loading)."""
         self._load_video(video_path)
     
     def _load_video(self, video_path: Path):
         """Load a video file into the player."""
+        # Stop and clear any currently playing video first
+        self.media_player.stop()
+        self.media_player.setSource(QUrl())  # Clear old source
+        
+        # Small delay to ensure file is released (important when file was just overwritten)
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(100, lambda: self._actually_load_video(video_path))
+    
+    def _actually_load_video(self, video_path: Path):
+        """Actually load the video after clearing."""
         self.media_player.setSource(QUrl.fromLocalFile(str(video_path)))
         self.play_button.setEnabled(True)
         self.current_source = video_path
     
     def _switch_video(self, source: str):
         """Switch between raw and final video."""
+        if not self.raw_button or not self.final_button:
+            return  # Source buttons not available
+        
         if source == "raw" and self.raw_video_path:
             self.raw_button.setChecked(True)
             self.final_button.setChecked(False)
@@ -219,14 +263,19 @@ class VideoPlayerWidget(QWidget):
         self.media_player.setSource(QUrl())
         self.play_button.setEnabled(False)
         self.play_button.setText("▶ Play")
-        self.raw_button.setEnabled(False)
-        self.raw_button.setChecked(False)
-        self.final_button.setEnabled(False)
-        self.final_button.setChecked(False)
+        
+        if self.raw_button:
+            self.raw_button.setEnabled(False)
+            self.raw_button.setChecked(False)
+        if self.final_button:
+            self.final_button.setEnabled(False)
+            self.final_button.setChecked(False)
+        
         self.raw_video_path = None
         self.final_video_path = None
         self.current_source = None
         self.position_slider.setValue(0)
         self.position_label.setText("00:00")
         self.duration_label.setText("00:00")
+
 

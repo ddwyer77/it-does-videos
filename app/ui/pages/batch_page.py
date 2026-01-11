@@ -1067,3 +1067,5 @@ class BatchPage(QWidget):
             "Single mode settings have been applied to Batch mode."
         )
 
+
+
